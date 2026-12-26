@@ -20,6 +20,9 @@ pub struct AppConfig {
     pub smooth_slides: bool,
     /// Shows this app's own frame rate, frame times and resource use.
     pub show_fps: bool,
+    /// The sidebar shows a small chart for each page that has one, if there is room. Otherwise, it
+    /// only has icons and labels.
+    pub expanded_sidebar: bool,
     pub history: HistoryConfig,
     pub layout: Layout,
     /// What the page called Expressiveness shows.
@@ -411,6 +414,7 @@ impl Default for AppConfig {
             appearance: Appearance::default(),
             smooth_slides: true,
             show_fps: false,
+            expanded_sidebar: true,
             history: HistoryConfig {
                 record: true,
                 time_bar: true,

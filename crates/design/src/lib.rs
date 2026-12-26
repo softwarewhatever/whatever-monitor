@@ -54,7 +54,7 @@ pub use grid::Grid;
 pub use metric_bar::MetricBar;
 pub use modal::Modal;
 pub use morphing_shape::MorphingShape;
-pub use nav_rail::{Destination, NavRail};
+pub use nav_rail::{Destination, NavRail, RailPreview};
 pub use picture::{Picture, PictureError};
 pub use popover::Popover;
 pub use progress_bar::ProgressBar;

@@ -4,22 +4,27 @@ use gpui::{
 };
 use gpui_fps::fps_monitor;
 use monitor_design::{
-    Destination, IconButton, NavRail, Switch, Theme, TitleBar, TypeScaleExt, WindowFrame,
-    font_family, type_scale,
+    IconButton, NavRail, Switch, Theme, TitleBar, TypeScaleExt, WindowFrame, font_family,
+    type_scale,
 };
 
 use super::{
-    appearance::AppearanceDialog, page_menu::PageMenu, system_theme::SystemTheme,
-    time_bar::TimeBar, workspace::Workspace,
+    appearance::AppearanceDialog,
+    page_menu::PageMenu,
+    sidebar::{self, Sidebar},
+    system_theme::SystemTheme,
+    time_bar::TimeBar,
+    workspace::Workspace,
 };
 use crate::{APP_NAME, config::AppConfig, layout::Page};
 
-/// The navigation rail around the pages.
+/// The sidebar and the time bar around the pages.
 pub struct RootView {
     pub(super) workspace: Entity<Workspace>,
     title_bar: Entity<TitleBar>,
     appearance: Entity<AppearanceDialog>,
     page_menu: Entity<PageMenu>,
+    sidebar: Sidebar,
     /// Exists only while it is turned on.
     time_bar: Option<Entity<TimeBar>>,
     _system_theme: Entity<SystemTheme>,
@@ -33,6 +38,7 @@ impl RootView {
             title_bar: cx.new(|cx| TitleBar::new(APP_NAME, window, cx)),
             appearance: cx.new(AppearanceDialog::new),
             page_menu: cx.new(PageMenu::new),
+            sidebar: Sidebar::default(),
             time_bar: Self::build_time_bar(cx),
             _system_theme: cx.new(|cx| SystemTheme::new(window, cx)),
             _config: cx.observe_global::<AppConfig>(|this, cx| {
@@ -51,25 +57,17 @@ impl RootView {
     }
 
     /// A click shows a page alone. A right click offers to show it next to another.
-    fn nav_rail(&self, cx: &App) -> NavRail {
-        let layout = cx.global::<AppConfig>().layout;
+    fn nav_rail(&mut self, window: &Window, cx: &mut App) -> NavRail {
         let page_menu = self.page_menu.clone();
-        NavRail::new(
-            Page::ALL.map(|page| Destination {
-                label: page.rail_label(),
-                icon: page.icon(),
-                selected: layout.shows(page),
-            }),
-            |index, _, cx| {
-                AppConfig::update(cx, |app| app.layout.show_alone(Page::ALL[index]));
-            },
-        )
-        .on_context_menu(move |index, position, window, cx| {
-            page_menu.update(cx, |menu, cx| {
-                menu.show(Page::ALL[index], position, window, cx);
-            });
-        })
-        .footer(preferences(self.appearance.clone(), cx))
+        let expanded = sidebar::is_expanded(window, cx);
+        self.sidebar
+            .rail(window, cx)
+            .on_context_menu(move |index, position, window, cx| {
+                page_menu.update(cx, |menu, cx| {
+                    menu.show(Page::ALL[index], position, window, cx);
+                });
+            })
+            .footer(preferences(self.appearance.clone(), expanded, cx))
     }
 }
 
@@ -84,7 +82,7 @@ impl Render for RootView {
             .flex_1()
             .min_h_0()
             .flex()
-            .child(self.nav_rail(cx))
+            .child(self.nav_rail(window, cx))
             .child(
                 // Not cached: redrawing a cached view turns caching off for everything inside it, and
                 // pages contain cached views of their own.
@@ -98,7 +96,7 @@ impl Render for RootView {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .mr_2()
+                            .mr(sidebar::MARGIN)
                             .when(!has_title_bar, |pages| pages.mt_2())
                             .when(self.time_bar.is_none(), |pages| pages.mb_2())
                             .child(self.workspace.clone()),
@@ -135,16 +133,28 @@ impl Render for RootView {
     }
 }
 
-/// The app-wide preferences.
-fn preferences(appearance: Entity<AppearanceDialog>, cx: &App) -> impl IntoElement + use<> {
+/// The app-wide preferences. In the expanded sidebar, each has a line of its own.
+fn preferences(
+    appearance: Entity<AppearanceDialog>,
+    expanded: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let config = cx.global::<AppConfig>();
     div()
         .flex()
         .flex_col()
-        .gap_1()
+        // Collapsed, every page fits above it at the window's usual height, but only just.
+        .map(|area| {
+            if expanded {
+                area.gap_1()
+            } else {
+                area.gap_0p5()
+            }
+        })
         .child(
             labeled(
                 "Theme",
+                expanded,
                 IconButton::new("open-appearance", "palette")
                     .tonal()
                     .on_click(move |_, window, cx| {
@@ -156,17 +166,25 @@ fn preferences(appearance: Entity<AppearanceDialog>, cx: &App) -> impl IntoEleme
         )
         .child(preference(
             "Time",
+            expanded,
             config.history.time_bar,
             cx,
             |config, on| {
                 config.history.time_bar = on;
             },
         ))
-        .child(preference("FPS", config.show_fps, cx, |config, on| {
-            config.show_fps = on;
-        }))
+        .child(preference(
+            "FPS",
+            expanded,
+            config.show_fps,
+            cx,
+            |config, on| {
+                config.show_fps = on;
+            },
+        ))
         .child(preference(
             "Smooth",
+            expanded,
             config.smooth_slides,
             cx,
             |config, on| {
@@ -177,29 +195,31 @@ fn preferences(appearance: Entity<AppearanceDialog>, cx: &App) -> impl IntoEleme
 
 fn preference(
     label: &'static str,
+    expanded: bool,
     on: bool,
     cx: &App,
     set: fn(&mut AppConfig, bool),
 ) -> impl IntoElement + use<> {
     let switch = Switch::new(label, on)
         .on_toggle(move |on, _, cx| AppConfig::update(cx, |config| set(config, on)));
-    labeled(label, switch, cx)
+    labeled(label, expanded, switch, cx)
 }
 
-fn labeled(label: &'static str, control: impl IntoElement, cx: &App) -> Div {
-    div()
+/// The label is under the control, or before it if there is room.
+fn labeled(label: &'static str, expanded: bool, control: impl IntoElement, cx: &App) -> Div {
+    let text = div()
+        .type_style(type_scale::LABEL_MEDIUM)
+        .text_color(Theme::of(cx).on_surface_variant)
+        .child(label);
+    let line = div()
         .flex()
-        .flex_col()
         .items_center()
-        .gap_1()
-        .debug_selector(|| format!("preference-{label}"))
-        .child(control)
-        .child(
-            div()
-                .type_style(type_scale::LABEL_MEDIUM)
-                .text_color(Theme::of(cx).on_surface_variant)
-                .child(label),
-        )
+        .debug_selector(|| format!("preference-{label}"));
+    if expanded {
+        line.justify_between().px_5().child(text).child(control)
+    } else {
+        line.flex_col().gap_1().child(control).child(text)
+    }
 }
 
 #[cfg(test)]
@@ -286,7 +306,14 @@ mod tests {
         let _app = cx.update(fake_app);
         let (_root, cx) = cx.add_window_view(RootView::new);
         // Without the title bar and the shadow: the smallest window, and the usual one.
-        for (height, fits_all) in [(760. - 72., false), (1040. - 72., true)] {
+        let [smallest, usual] = [760. - 72., 1040. - 72.];
+        for (expanded, height, fits_all) in [
+            (false, smallest, false),
+            (false, usual, true),
+            (true, smallest, false),
+            (true, usual, true),
+        ] {
+            cx.update(|_, cx| AppConfig::update(cx, |app| app.expanded_sidebar = expanded));
             cx.simulate_resize(size(px(960.), px(height)));
             cx.run_until_parked();
             let last = cx.debug_bounds("preference-Smooth").unwrap();

@@ -355,12 +355,13 @@ impl Plotted for DiskMetric {
 }
 
 /// The history of the disk chosen.
-struct DiskChart;
+pub struct DiskChart;
 
 impl PageChart for DiskChart {
     const NAME: &'static str = "DiskChart";
     type Snapshot = DiskSnapshot;
     type Metric = DiskMetric;
+    const BASE: &'static [DiskMetric] = &[DiskMetric::Busy];
 
     fn config(app: &AppConfig) -> (ChartConfig, Selection<DiskMetric>) {
         (app.disks.chart, app.disks.metrics)

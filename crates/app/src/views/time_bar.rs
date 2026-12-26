@@ -7,10 +7,11 @@ use gpui::{
 use jiff::tz::TimeZone;
 use monitor_core::Timestamp;
 use monitor_design::{
-    Button, Chip, NavRail, Segment, SegmentedButtons, TabularNumbers, Theme, TimeTrack,
-    TypeScaleExt, WindowFrame, type_scale,
+    Button, Chip, Segment, SegmentedButtons, TabularNumbers, Theme, TimeTrack, TypeScaleExt,
+    WindowFrame, type_scale,
 };
 
+use super::sidebar;
 use crate::{
     config::{AppConfig, TimeSpan},
     format,
@@ -314,7 +315,7 @@ impl Render for TimeBar {
         let scheme = *Theme::of(cx);
         // The rest is padding, step buttons and gaps.
         let track_width = WindowFrame::content_size(window).width
-            - NavRail::WIDTH
+            - sidebar::width(window, cx)
             - (PADDING + STEP_WIDTH + GAP) * 2.;
 
         let (title, color): (SharedString, _) = match moment {

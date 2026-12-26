@@ -264,12 +264,13 @@ impl Plotted for NetworkMetric {
 }
 
 /// The recent speeds of the adapter chosen.
-struct NetworkChart;
+pub struct NetworkChart;
 
 impl PageChart for NetworkChart {
     const NAME: &'static str = "NetworkChart";
     type Snapshot = NetworkSnapshot;
     type Metric = NetworkMetric;
+    const BASE: &'static [NetworkMetric] = &[NetworkMetric::Received, NetworkMetric::Sent];
 
     fn config(app: &AppConfig) -> (ChartConfig, Selection<NetworkMetric>) {
         (app.network.chart, app.network.metrics)
@@ -299,6 +300,12 @@ impl PageChart for NetworkChart {
     fn reading(network: &NetworkSnapshot, app: &AppConfig, metric: NetworkMetric) -> SharedString {
         let rates = chosen(network, &app.network).and_then(|adapter| adapter.rates);
         format::or_dash(rates.map(|rates| format::bytes_per_second(metric.of(rates))))
+    }
+
+    /// Both together, like at the top of the page.
+    fn summary(network: &NetworkSnapshot, app: &AppConfig) -> SharedString {
+        let rates = chosen(network, &app.network).and_then(|adapter| adapter.rates);
+        format::or_dash(rates.map(|rates| format::bytes_per_second(rates.both())))
     }
 }
 

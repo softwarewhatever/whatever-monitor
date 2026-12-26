@@ -314,6 +314,11 @@ pub mod testing {
             id
         }
 
+        /// Shows a snapshot in its own topic. Only while the hub is not live.
+        pub fn show_one<T: Recordable>(&self, snapshot: T, cx: &mut App) {
+            self.show(vec![(TypeId::of::<T>(), Some(Box::new(snapshot)))], cx);
+        }
+
         pub fn subscriber_count<T: Recordable>(&self) -> usize {
             self.entry::<T>().demand.handle.subscriber_count()
         }

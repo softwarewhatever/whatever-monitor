@@ -67,6 +67,15 @@ impl Workspace {
         Some(pane.view.clone())
     }
 
+    /// What the pages of `layout` need.
+    pub fn min_width(layout: &Layout) -> Pixels {
+        if layout.is_split() {
+            Self::MIN_PANE_WIDTH * 2. + Self::HANDLE_WIDTH
+        } else {
+            Self::MIN_PANE_WIDTH
+        }
+    }
+
     /// The width of the first of two panes. Neither gets too narrow, whatever the split.
     fn first_width(split: f32, width: Pixels) -> Pixels {
         let available = width - Self::HANDLE_WIDTH;

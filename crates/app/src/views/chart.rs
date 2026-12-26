@@ -87,6 +87,8 @@ pub trait PageChart: 'static {
     const NAME: &'static str;
     type Snapshot: Recordable;
     type Metric: Plotted;
+    /// What the sidebar shows, whatever is chosen for the page: the first thing to know about it.
+    const BASE: &'static [Self::Metric];
 
     fn config(app: &AppConfig) -> (ChartConfig, Selection<Self::Metric>);
 
@@ -107,6 +109,11 @@ pub trait PageChart: 'static {
     fn reading(snapshot: &Self::Snapshot, app: &AppConfig, metric: Self::Metric) -> SharedString {
         let lines = Self::lines(snapshot, app);
         format::percent(lines.and_then(|(lines, _)| lines.latest(metric)), 0)
+    }
+
+    /// The one value that the sidebar shows next to the chart.
+    fn summary(snapshot: &Self::Snapshot, app: &AppConfig) -> SharedString {
+        Self::reading(snapshot, app, Self::BASE[0])
     }
 }
 

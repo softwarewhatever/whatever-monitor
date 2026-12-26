@@ -11,6 +11,7 @@ use monitor_design::{
 use super::{
     chart::{Axes, MIN_CHART_HEIGHT, history_chart, small_history_chart},
     page::{Heading, adaptive, reading, toggle, toggles},
+    sidebar::Summary,
     temperature::{TemperatureChart, TemperatureSource},
 };
 use crate::{
@@ -205,6 +206,15 @@ impl CpuPage {
 impl Render for CpuPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         adaptive(cx, Self::content)
+    }
+}
+
+/// What the sidebar shows: the whole CPU, even if the page shows each core.
+pub fn summary(cpu: &CpuSnapshot, _: &AppConfig) -> Summary {
+    Summary {
+        lines: vec![(cpu.history.clone(), 0)],
+        end: cpu.history_end,
+        reading: format::percent(cpu.usage.as_ref().map(|usage| usage.total), 0),
     }
 }
 

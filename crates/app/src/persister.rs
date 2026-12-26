@@ -1,4 +1,3 @@
-
 //! Keeps the [`AppConfig`] on disk: the theme, the layout, what each page shows, everything.
 //!
 //! It is saved in `~/.config/whatever-monitor/config.toml`, or in `$XDG_CONFIG_HOME` if that is set.
@@ -193,16 +192,17 @@ fn write_changes(path: &Path, changes: &Receiver<AppConfig>) {
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, rgb};
-    use monitor_core::{DiskMetric, GpuMetric, MemoryMetric};
+    use monitor_core::{DiskMetric, GpuMetric, MemoryMetric, NetworkMetric, TrafficSpan};
     use monitor_design::{Appearance, ColorEngine, SchemeVariant, Typeface};
 
     use super::*;
     use crate::{
+        board::{Board, Reading},
         config::{
             AppColumn, AppsConfig, ChartConfig, ContainerColumn, CpuChartMode, CpuConfig,
             DisksConfig, DockerConfig, FailuresConfig, GpuConfig, HistoryConfig, ImageColumn,
-            MemoryConfig, Order, ProcessColumn, ProcessOrder, ProcessesConfig, SystemConfig,
-            TimeSpan,
+            MemoryAppColumn, MemoryAppsConfig, MemoryConfig, MemoryTab, NetworkConfig, Order,
+            ProcessColumn, ProcessOrder, ProcessesConfig, SystemConfig, TimeSpan,
         },
         layout::{Layout, Page},
         views::{
@@ -218,6 +218,7 @@ mod tests {
         let mut appearance = Appearance::default();
         appearance.engine = ColorEngine::Dynamic(SchemeVariant::FruitSalad);
         appearance.dark = false;
+        appearance.follow_system = true;
         appearance.contrast = -30;
         appearance.typeface = Typeface::Roboto;
         appearance.reduced_motion = true;
@@ -226,6 +227,12 @@ mod tests {
         layout.show_alone(Page::Processes);
         layout.show_beside(Page::Processes, Page::Memory);
         layout.set_split(0.3);
+        let mut board = Board::default();
+        board.grid = false;
+        board.dots = true;
+        board.set_columns(3);
+        board.resize(0, 2, 3);
+        board.toggle(0, Reading::CpuTemperature);
         let chart = ChartConfig {
             shown: false,
             grid: false,
@@ -235,6 +242,7 @@ mod tests {
             appearance,
             smooth_slides: false,
             show_fps: true,
+            expanded_sidebar: false,
             history: HistoryConfig {
                 record: false,
                 time_bar: false,
@@ -242,6 +250,7 @@ mod tests {
                 activity: false,
             },
             layout,
+            board,
             system: SystemConfig {
                 overview: false,
                 usage: false,
@@ -253,14 +262,26 @@ mod tests {
             cpu: CpuConfig {
                 chart,
                 mode: CpuChartMode::PerCore,
+                temperature: false,
                 core_bars: false,
+                sleep: false,
             },
             memory: MemoryConfig {
+                tab: MemoryTab::Apps,
                 chart,
                 metrics: vec![MemoryMetric::Swap, MemoryMetric::Waiting]
                     .try_into()
                     .unwrap(),
                 advanced: true,
+                apps: MemoryAppsConfig {
+                    small: true,
+                    background: true,
+                    unfolded: ["org.example.App".to_owned()].into(),
+                    order: Order {
+                        by: MemoryAppColumn::Name,
+                        descending: false,
+                    },
+                },
             },
             gpu: GpuConfig {
                 selected: 1,
@@ -268,6 +289,7 @@ mod tests {
                 metrics: vec![GpuMetric::Copy, GpuMetric::VideoDecode]
                     .try_into()
                     .unwrap(),
+                temperature: false,
                 engines: false,
                 details: false,
             },
@@ -277,9 +299,19 @@ mod tests {
                 metrics: vec![DiskMetric::Space, DiskMetric::Waiting]
                     .try_into()
                     .unwrap(),
+                temperature: false,
                 volumes: false,
                 details: false,
                 health: false,
+            },
+            network: NetworkConfig {
+                selected: Some("enp34s0".into()),
+                chart,
+                metrics: vec![NetworkMetric::Sent].try_into().unwrap(),
+                history: false,
+                span: TrafficSpan::Months,
+                details: false,
+                virtual_adapters: true,
             },
             apps: AppsConfig {
                 gpu: false,

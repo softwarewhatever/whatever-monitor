@@ -13,9 +13,18 @@ use monitor_design::{
 };
 
 use super::{
-    apps::AppsPage, board::BoardPage, cpu::CpuPage, disks::DisksPage, docker::DockerPage,
-    failures::FailuresPage, gpu::GpuPage, memory::MemoryPage, network::NetworkPage,
-    processes::ProcessesPage, system::SystemPage,
+    apps::AppsPage,
+    board::BoardPage,
+    cpu::{self, CpuPage},
+    disks::{DiskChart, DisksPage},
+    docker::DockerPage,
+    failures::FailuresPage,
+    gpu::{GpuChart, GpuPage},
+    memory::{MemoryChart, MemoryPage},
+    network::{NetworkChart, NetworkPage},
+    processes::ProcessesPage,
+    sidebar::{PagePreview, Summary},
+    system::SystemPage,
 };
 use crate::{config::AppConfig, layout::Page};
 
@@ -36,7 +45,7 @@ impl Page {
         }
     }
 
-    /// For the navigation rail, where a longer word would break in two.
+    /// For the collapsed sidebar, where a longer word would break in two.
     pub fn rail_label(self) -> &'static str {
         match self {
             Self::Expressiveness => "Expressive",
@@ -91,6 +100,23 @@ impl Page {
             Self::Docker => cx.new(DockerPage::new).into(),
             Self::Failures => cx.new(FailuresPage::new).into(),
         }
+    }
+
+    /// Its base chart and reading, for the expanded sidebar. `None` if it has no chart.
+    pub fn preview(self, cx: &mut App) -> Option<AnyView> {
+        Some(match self {
+            Self::Cpu => PagePreview::build(self, cpu::summary, cx),
+            Self::Memory => PagePreview::build(self, Summary::of_chart::<MemoryChart>, cx),
+            Self::Gpu => PagePreview::build(self, Summary::of_chart::<GpuChart>, cx),
+            Self::Disks => PagePreview::build(self, Summary::of_chart::<DiskChart>, cx),
+            Self::Network => PagePreview::build(self, Summary::of_chart::<NetworkChart>, cx),
+            Self::System
+            | Self::Expressiveness
+            | Self::Apps
+            | Self::Processes
+            | Self::Docker
+            | Self::Failures => return None,
+        })
     }
 }
 
