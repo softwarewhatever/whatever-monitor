@@ -1,0 +1,112 @@
+# Whatever Monitor
+
+A native system monitor for Linux that can show any past moment. Written in Rust with
+[GPUI](https://www.gpui.rs) and Material 3 Expressive.
+
+<p align="center">
+  <img src="docs/screenshots/cpu.png" width="720" alt="The CPU page: usage and temperature over the last minute, a bar for each core, small charts of the other pages in the sidebar, and the time bar below">
+</p>
+
+## Go back in time
+
+Something was slow ten minutes ago? Everything the app measures is also recorded, so the time bar
+takes **every page** back to that moment: the charts, but also the apps, processes and containers of
+that time.
+
+- It keeps the last 24 hours, in at most 500 MB. The oldest recordings are deleted first.
+- What was not recorded is shown as missing, never as zero.
+- Recordings stay on your computer, in `~/.local/state/whatever-monitor/history`. The **Record**
+  button turns them off.
+
+## What it shows
+
+| Page | |
+|---|---|
+| **System** | The whole computer: gauges, hardware, storage and network |
+| **Expressiveness** | A board of your own: choose the charts, combine readings, drag and resize |
+| **CPU** | Usage as a whole or per core, clocks, temperature, and which cores are asleep |
+| **Memory** | RAM and swap, what they are used for, and which apps use them |
+| **GPU** | Usage, engines, video memory, clocks and temperature |
+| **Disks** | Activity, speed, volumes, and the temperature and health of SSDs |
+| **Network** | Speed of each adapter, and traffic by hour, day and month |
+| **Apps** | What each app uses, with all its processes |
+| **Processes** | A list or a tree, with search |
+| **Docker** | Containers and images |
+| **Failures** | What could not be loaded, from where and why |
+
+Apps and processes can be paused, resumed and ended from their pages, and containers started and
+stopped. Not while you look at the past, of course.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/split.png" alt="Memory and GPU side by side, in a light theme"></td>
+    <td width="50%"><img src="docs/screenshots/board.png" alt="The Expressiveness page, with charts that combine CPU, memory, GPU, temperatures and disk"></td>
+  </tr>
+  <tr>
+    <td align="center">Two pages side by side: right-click one in the sidebar</td>
+    <td align="center">A board with the charts you choose</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/cores.png" alt="A chart for each CPU core, with the sidebar collapsed"></td>
+    <td><img src="docs/screenshots/system.png" alt="The System page, with gauges and the hardware"></td>
+  </tr>
+  <tr>
+    <td align="center">A chart for each core, with the sidebar collapsed</td>
+    <td align="center">The computer at a glance</td>
+  </tr>
+</table>
+
+The colors come from a color you pick or from a picture, light or dark, and can follow the system.
+
+## Install
+
+There are no published downloads yet, but one command builds a `.deb`, an `.rpm` and an AppImage for
+x86_64 into `target/packages`. It needs podman or docker:
+
+```sh
+packaging/build.sh            # all of them
+packaging/build.sh appimage   # only one: deb, rpm or appimage
+```
+
+They run on systems with glibc 2.35 or newer, such as Ubuntu 22.04, and need a Vulkan driver.
+
+## Run from source
+
+With a recent stable Rust (the packages use 1.101) and, on Debian and Ubuntu:
+
+```sh
+sudo apt install build-essential cmake pkg-config libfontconfig-dev libfreetype-dev \
+    libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+cargo run --release
+```
+
+It runs on Wayland and X11.
+
+## Good to know
+
+- **Graphics cards:** AMD cards, with the `amdgpu` driver, report the most. For others it shows what
+  the kernel tells about every card, which depends on the driver.
+- **Traffic history** needs [vnStat](https://humdi.net/vnstat/). Without it, the Network page says how
+  to install it.
+- **SSD health** comes from UDisks, which most desktops already run.
+- **Windows** is not supported yet. Only the network collectors exist so far.
+- **Settings** are saved in `~/.config/whatever-monitor/config.toml`.
+
+## Development
+
+| Crate | Role |
+|---|---|
+| `core` | Snapshots, collectors' interface and the engine |
+| `linux`, `windows` | Collectors for each platform |
+| `history` | Records snapshots and restores past moments |
+| `design` | Theme and components, over [`gpui-m3`](https://github.com/chrx3/gpui-m3) |
+| `app` | Views, settings and the time machine |
+
+[CLAUDE.md](CLAUDE.md) has the architecture and the rules for new collectors and pages. Before
+sending a change:
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets
+cargo test --workspace
+```
