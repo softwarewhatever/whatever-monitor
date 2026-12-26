@@ -88,7 +88,8 @@ impl Render for TitleBar {
                 }
             })
             .child(
-                // As wide as the rail, so that the title lines up with the page.
+                // As wide as the collapsed rail, so that the title lines up with the page, or with
+                // the labels of the expanded one.
                 div()
                     .min_w(NavRail::WIDTH)
                     .flex()

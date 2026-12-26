@@ -20,6 +20,7 @@ mod process_menu;
 mod process_tree;
 mod processes;
 mod root;
+mod sidebar;
 mod system;
 mod system_theme;
 mod temperature;
@@ -447,7 +448,11 @@ pub mod testing {
     pub fn fake_app(cx: &mut App) -> (Hub, (Engine, TempDir), WakeReceiver) {
         monitor_design::init(cx);
         AppConfig::init(AppConfig::default(), cx);
-        AppConfig::update(cx, |config| config.history.record = false);
+        AppConfig::update(cx, |config| {
+            config.history.record = false;
+            // It would subscribe to more than the page being tested. It has tests of its own.
+            config.expanded_sidebar = false;
+        });
         let dir = tempfile::tempdir().unwrap();
         let recorder = Recorder::open(dir.path().into(), Limits::default());
         let cpu = CpuSnapshot {

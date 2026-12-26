@@ -271,12 +271,13 @@ impl Plotted for GpuMetric {
 }
 
 /// The history of the card chosen.
-struct GpuChart;
+pub struct GpuChart;
 
 impl PageChart for GpuChart {
     const NAME: &'static str = "GpuChart";
     type Snapshot = GpuSnapshot;
     type Metric = GpuMetric;
+    const BASE: &'static [GpuMetric] = &[GpuMetric::Usage];
 
     fn config(app: &AppConfig) -> (ChartConfig, Selection<GpuMetric>) {
         (app.gpu.chart, app.gpu.metrics)

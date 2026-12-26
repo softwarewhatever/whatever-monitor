@@ -361,12 +361,13 @@ impl Plotted for MemoryMetric {
     }
 }
 
-struct MemoryChart;
+pub struct MemoryChart;
 
 impl PageChart for MemoryChart {
     const NAME: &'static str = "MemoryChart";
     type Snapshot = MemorySnapshot;
     type Metric = MemoryMetric;
+    const BASE: &'static [MemoryMetric] = &[MemoryMetric::Ram];
 
     fn config(app: &AppConfig) -> (ChartConfig, Selection<MemoryMetric>) {
         (app.memory.chart, app.memory.metrics)

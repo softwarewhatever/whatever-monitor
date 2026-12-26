@@ -42,6 +42,14 @@ impl Series {
         }
     }
 
+    /// Like [`Series::line`], but finer, for a small chart.
+    pub fn small_line(samples: Arc<[Option<f32>]>, color: Hsla) -> Self {
+        Self {
+            filled: false,
+            ..Self::small_area(samples, color)
+        }
+    }
+
     /// One of a few lines that are told apart by their color. A filled area would hide the others.
     pub fn line(samples: Arc<[Option<f32>]>, color: Hsla) -> Self {
         Self {
@@ -100,6 +108,7 @@ pub struct Sparkline {
     capacity: usize,
     dots: bool,
     grid: Option<Grid>,
+    slides: bool,
 }
 
 impl Sparkline {
@@ -116,6 +125,7 @@ impl Sparkline {
             capacity,
             dots: false,
             grid: None,
+            slides: true,
         }
     }
 
@@ -129,6 +139,13 @@ impl Sparkline {
         self.grid = grid;
         self
     }
+
+    /// Moves on at once with each sample, without a frame in between. For a chart so narrow that a
+    /// sample is about a pixel, where sliding could not be seen.
+    pub fn still(mut self) -> Self {
+        self.slides = false;
+        self
+    }
 }
 
 impl RenderOnce for Sparkline {
@@ -138,7 +155,12 @@ impl RenderOnce for Sparkline {
             .into_iter()
             .map(|track| {
                 let id = ElementId::NamedChild(Arc::new(self.id.clone()), track.name);
-                (track.series, scroll(id, track.end, window, cx))
+                let pending = if self.slides {
+                    scroll(id, track.end, window, cx)
+                } else {
+                    0.
+                };
+                (track.series, pending)
             })
             .collect();
         // The oldest samples stay beyond the left edge, so no gap opens there while sliding.
