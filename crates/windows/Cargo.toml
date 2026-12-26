@@ -1,0 +1,22 @@
+[package]
+name = "monitor-windows"
+version.workspace = true
+edition.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+jiff.workspace = true
+monitor-core.workspace = true
+windows = { version = "0.62.2", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Networking_Connectivity",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+
+# The tests of the formulas run on every system.
+[dev-dependencies]
+jiff.workspace = true
+monitor-core.workspace = true

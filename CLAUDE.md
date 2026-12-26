@@ -1,0 +1,108 @@
+# whatever-monitor
+
+A native Linux system monitor: Rust, GPUI 0.3, Material 3 Expressive. It must feel smooth, stay
+light, and be able to show any past moment.
+
+## Crates
+
+| Crate | Role | May depend on |
+|---|---|---|
+| `core` | Snapshots, `Collector`, `Recordable`, the engine | no GPUI, nothing Linux-specific |
+| `linux` | Collectors reading `/proc` and `/sys`, and the desktop's wallpaper | `core` |
+| `windows` | The same for Windows, so far only the network. Compiles to nothing elsewhere | `core` |
+| `history` | Records snapshots, restores past moments | `core`; no GPUI |
+| `design` | Theme and components, a thin layer over `gpui-m3` | no app data |
+| `app` | Hub, time machine, config, persister, views | all of them |
+
+Data flow: collector thread → `Topic` → subscribed views. The recorder taps the same snapshots.
+In the past, the `TimeMachine` fills every topic from disk instead.
+
+## Everything must work in the past
+
+The app shows either now or one past moment, and every new feature must support both.
+
+**Data and collectors**
+- Everything measured goes in a snapshot and reaches views through a `Topic`. Views never read
+  `/proc`, the disk or a collector directly: that data could not be shown for a past moment.
+- `Collector::Output` must be `Recordable`, so a collector without it does not compile.
+- Encode only what was measured then. Rebuild anything derived from earlier samples, like a chart's
+  history, in `restore`, and set `LOOKBACK` to how far back it needs records.
+- Never change `NAME`. When the encoding changes, increase `VERSION` and keep decoding old versions.
+- Set `RECORD_EVERY` with disk use in mind; large snapshots should be recorded less often.
+- Test each `Recordable` with a round trip.
+
+**Views and components**
+- Handle `latest()` being `None`: it also means "nothing was recorded at that moment". Never show
+  zero, or the previous value, in its place.
+- Do not use the current time to interpret a snapshot. If its age or time matters, record it.
+- Animate values only through `design` (`glide`, `Sparkline`). They hold still in the past, where
+  consecutive snapshots may be hours apart.
+- An action on the live system, such as ending a process, must be unavailable in the past
+  (`TimeMachine::moment()` is `Some`): the PID may belong to another process by now.
+- Accumulating data in a view is wrong: it would miss what happened before and mix up moments.
+
+**Settings**
+- Each optional feature gets a setting in `AppConfig`, including anything about time travel
+  (`AppConfig::history`). Turning a feature off must leave no way to get stuck in it.
+- What a page shows, and which pages are open, is also config (`AppConfig::cpu`, `layout`...), never
+  state of a view. Keep it plain data, without GPUI types or entities.
+- The `persister` saves all of `AppConfig`, theme included, to `~/.config/whatever-monitor/config.toml`
+  by itself: a view only calls `AppConfig::update`. A view may keep state of its own only if it should
+  be gone after a restart, like an open dialog.
+- Every setting derives `Serialize` and `Deserialize`, never with `#[serde(skip)]`. To rename a field
+  or variant, add `#[serde(alias = "old_name")]`. An `Option` must be `None` by default.
+- Add each new setting to `everything_changed` in `app/src/persister.rs`, which tests that all of them
+  survive a restart. A saved value may no longer fit, such as the index of a removed device: handle it.
+
+**What cannot be loaded**
+- Never swallow a failure to load something: every `Collector` is also a `LoadFailure`, and reports
+  what its latest `collect` did not get, from where and why. Read with `Result<_, FailureCause>`, and
+  turn it into the snapshot's `Option` with `FailureLog::load`.
+- The engine passes the reports to the `LoadFailureRegister`. Views get them from the
+  `LoadFailureSnapshot` topic, never from the register, so that they also exist in the past.
+- What is absent for a good reason is not a failure: a delta before the second sample, a process that
+  exited, an empty slot, a card that is asleep.
+
+## Adding a collector
+
+1. Define its snapshot in `core/src/snapshot.rs`.
+2. Implement `Recordable` in `core/src/recordings.rs`, with a round-trip test.
+3. Implement `Collector` and `LoadFailure` in `linux`.
+4. Register it in `app/src/main.rs`. Recording and time travel then work by themselves.
+
+**For more than one platform**
+- Each platform's crate has its own collector, with the same name and the same `Output`. Which one is
+  used is decided at compile time in `app/src/platform.rs`, never at run time.
+- What only some platforms report is an `Option` in the snapshot, `None` on the others.
+- If a platform reports a value only as parts of a formula, never write the formula in the collector.
+  Give it a small struct named `...Adapter`, whose fields are what was reported and whose method is
+  named after the result, such as `LinkSpeedAdapter { speed }.mbps()`. Test it on its own.
+- Keep these adapters free of system calls, so that their tests run on every platform.
+
+## Adding a page
+
+Each topic has its own page, and the window shows one or two of them (`Layout`).
+
+1. Add it to `Page` in `app/src/layout.rs`, and its label, icon, shape and view in `app/src/views/page.rs`.
+   The navigation rail, its split menu and the workspace then include it.
+2. Give it a config struct in `AppConfig` for what can be hidden, with a `toggle` for each part.
+3. Render through `adaptive`, which gives the page's size: in a split it can be as narrow as 270 px.
+   Never decide a page's layout from the window's size.
+4. If it has a main chart, implement `PageChart` for it and `Plotted` for its metrics, and show a
+   `MetricChart` (`app/src/views/chart.rs`). A click on the chart then offers every metric, alone or
+   combined. What can be charted is an enum in `core` that implements `Metric`, always in percent;
+   what is chosen is a `Selection` in the page's config. Never write a page's own chart menu.
+5. If it has a temperature, show it apart from the main chart, with a `TemperatureChart`
+   (`app/src/views/temperature.rs`) and a `temperature` setting. Its history is a `TemperatureHistory`.
+
+## Other rules
+
+- Views subscribe through the `Hub`; never pass snapshots as props.
+- Collectors stop when nobody needs them. Slots keep only the latest value. No tokio.
+- The window draws its own frame and shadow: use `WindowFrame::content_size`, never
+  `Window::viewport_size`.
+- Never block the UI thread with disk access or parsing.
+- Cache only leaf views: GPUI turns caching off inside a cached view that redraws.
+- Look APIs up in the crate source under `~/.cargo`, do not guess them.
+- Before finishing: `cargo fmt --all`, `cargo clippy --workspace --all-targets` without warnings, and
+  `cargo test --workspace`.

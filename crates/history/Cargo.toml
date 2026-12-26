@@ -1,0 +1,11 @@
+[package]
+name = "monitor-history"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+log.workspace = true
+monitor-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

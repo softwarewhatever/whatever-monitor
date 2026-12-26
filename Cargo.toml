@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+monitor-core = { path = "crates/core" }
+monitor-history = { path = "crates/history" }
+monitor-linux = { path = "crates/linux" }
+monitor-design = { path = "crates/design" }
+monitor-windows = { path = "crates/windows" }
+
+async-channel = "2.5"
+directories = "6.0"
+env_logger = "0.11"
+gpui = "0.3.0"
+gpui-fps = "1.1.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+gpui-m3 = { git = "https://github.com/chrx3/gpui-m3", rev = "abad68d12e44c1058a49afbdac270a68284bc4a8" }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+jiff = "1.1"
+jxl-oxide = { version = "0.12", features = ["image"] }
+libc = "0.2"
+log = "0.4"
+material-colors = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+toml = "1.2"
+zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
+
+# Unoptimized GPUI is several times slower, so optimize dependencies in dev too.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

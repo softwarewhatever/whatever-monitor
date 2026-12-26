@@ -1,0 +1,10 @@
+[package]
+name = "monitor-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+jiff.workspace = true
+log.workspace = true
+serde.workspace = true

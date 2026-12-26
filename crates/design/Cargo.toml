@@ -1,0 +1,15 @@
+[package]
+name = "monitor-design"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gpui-m3.workspace = true
+serde.workspace = true
+image.workspace = true
+jxl-oxide.workspace = true
+material-colors.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

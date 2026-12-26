@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Whatever Monitor
+GenericName=System Monitor
+Comment=Watch this computer, now or at any past moment
+Exec=whatever-monitor
+Icon=whatever-monitor
+Terminal=false
+Categories=System;Monitor;
+Keywords=CPU;memory;GPU;disk;network;process;Docker;
+StartupNotify=true
+StartupWMClass=whatever-monitor

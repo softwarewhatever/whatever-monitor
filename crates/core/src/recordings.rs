@@ -1,0 +1,2224 @@
+//! How each snapshot type is recorded.
+
+use std::time::Duration;
+
+use crate::{
+    AdapterKind, AdapterTraffic, AppInfo, AppListSnapshot, Battery, BatteryState, Chassis,
+    CollectorFailures, CompressedMemory, ContainerInfo, ContainerState, CoreClock, CoreUsage,
+    CpuHistory, CpuInfo, CpuSensors, CpuSnapshot, CpuUsage, Decoder, Disk, DiskActivity,
+    DiskConnection, DiskHistory, DiskInfo, DiskKind, DiskSnapshot, DiskTraffic, Display,
+    DockerSnapshot, DockerStatus, Encoder, Failure, FailureCause, FirmwareInfo, Gpu, GpuClocks,
+    GpuEngines, GpuHistory, GpuInfo, GpuMemory, GpuReadings, GpuSnapshot, History, ImageInfo,
+    KeeperStatus, Lines, LoadAverage, LoadFailureSnapshot, MemoryDetails, MemoryHistory,
+    MemoryInfo, MemoryModule, MemoryRates, MemorySnapshot, MemoryTimings, NetworkAdapter,
+    NetworkAdapterInfo, NetworkHistory, NetworkRates, NetworkShare, NetworkSnapshot, NetworkTotal,
+    PcieLink, PcieLinks, Pressure, ProcessInfo, ProcessListSnapshot, ProcessState, Recordable, Ssd,
+    SsdHealth, SsdInfo, SsdSnapshot, SsdWarning, SystemInfo, SystemSnapshot, TemperatureHistory,
+    Temperatures, Timestamp, TrafficChart, TrafficHistorySnapshot, TrafficKeeper, TrafficPeriod,
+    VideoUsage, Volume, VolumeSpace, VramKind,
+};
+
+impl Recordable for CpuSnapshot {
+    const NAME: &'static str = "cpu";
+    /// Version 1 had no sleep, and 0% for a core whose usage was not known yet.
+    const VERSION: u16 = 2;
+    const LOOKBACK: Duration = Duration::from_secs(CpuHistory::LEN as u64);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.option(self.info.model.as_deref(), Encoder::text);
+        out.integer(self.info.cores.into());
+        out.integer(self.info.threads.into());
+
+        out.list(&self.sensors.clocks, |out, clock| {
+            out.integer(clock.id.into());
+            out.integer(clock.mhz.round() as u64);
+        });
+        out.option(self.sensors.limit_mhz, Encoder::hundredths);
+        out.option(self.sensors.temperature_celsius, Encoder::celsius);
+
+        out.option(self.usage.as_ref(), |out, usage| {
+            out.hundredths(usage.total);
+            out.list(&usage.cores, |out, core| {
+                out.integer(core.id.into());
+                out.option(core.usage, Encoder::hundredths);
+                out.option(core.asleep, |out, asleep| out.integer(asleep.into()));
+            });
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if !(1..=2).contains(&version) {
+            return None;
+        }
+        let info = CpuInfo {
+            model: input.option(|input| input.text().map(str::to_owned))?,
+            cores: input.small_integer()?,
+            threads: input.small_integer()?,
+        };
+        let sensors = CpuSensors {
+            clocks: input.list(|input| {
+                Some(CoreClock {
+                    id: input.small_integer()?,
+                    mhz: input.integer()? as f32,
+                })
+            })?,
+            limit_mhz: input.option(Decoder::hundredths)?,
+            temperature_celsius: input.option(Decoder::celsius)?,
+        };
+        let usage = input.option(|input| {
+            Some(CpuUsage {
+                total: input.hundredths()?,
+                cores: input.list(|input| {
+                    let id = input.small_integer()?;
+                    Some(if version == 1 {
+                        CoreUsage {
+                            id,
+                            usage: Some(input.hundredths()?),
+                            asleep: None,
+                        }
+                    } else {
+                        CoreUsage {
+                            id,
+                            usage: input.option(Decoder::hundredths)?,
+                            asleep: input.option(|input| input.small_integer()?.try_into().ok())?,
+                        }
+                    })
+                })?,
+            })
+        })?;
+        Some(Self {
+            info: info.into(),
+            sensors,
+            usage,
+            history: [].into(),
+            core_history: Vec::new(),
+            history_end: 0,
+            temperatures: Temperatures::default(),
+        })
+    }
+
+    fn restore(records: Vec<(Timestamp, Self)>) -> Option<Self> {
+        let history: CpuHistory = rebuild_history(&records, |record| record.usage.clone());
+        let temperatures: TemperatureHistory<_> =
+            // Only where there is usage, so that their charts line up.
+            rebuild_history(&records, |record| {
+                record.usage.as_ref().map(|_| record.measured_temperatures())
+            });
+        let (_, mut snapshot) = records.into_iter().next_back()?;
+        snapshot.history = history.total();
+        snapshot.core_history = history.cores();
+        snapshot.history_end = history.end();
+        snapshot.set_temperatures(&temperatures);
+        Some(snapshot)
+    }
+}
+
+impl Recordable for MemorySnapshot {
+    const NAME: &'static str = "memory";
+    /// Version 1 had only the sizes, and version 2 added the details.
+    const VERSION: u16 = 3;
+    const LOOKBACK: Duration = Duration::from_secs(MemoryHistory::LEN as u64);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.integer(self.total);
+        out.integer(self.available);
+        out.integer(self.cached);
+        out.integer(self.swap_total);
+        out.integer(self.swap_free);
+        out.option(self.details, |out, details| {
+            // Without `..`, so that a new field cannot be forgotten here.
+            let MemoryDetails {
+                free,
+                committed,
+                commit_limit,
+                active,
+                inactive,
+                anonymous,
+                mapped,
+                shared,
+                buffers,
+                slab_reclaimable,
+                slab_unreclaimable,
+                page_tables,
+                kernel_stacks,
+                dirty,
+            } = details;
+            for bytes in [
+                free,
+                committed,
+                commit_limit,
+                active,
+                inactive,
+                anonymous,
+                mapped,
+                shared,
+                buffers,
+                slab_reclaimable,
+                slab_unreclaimable,
+                page_tables,
+                kernel_stacks,
+                dirty,
+            ] {
+                out.integer(bytes);
+            }
+        });
+
+        out.option(self.info.slots, |out, slots| out.integer(slots.into()));
+        out.list(&self.info.modules, |out, module| {
+            out.integer(module.size);
+            out.option(module.kind.as_deref(), Encoder::text);
+            out.option(module.speed, |out, speed| out.integer(speed.into()));
+            out.option(module.brand.as_deref(), Encoder::text);
+            out.option(module.part.as_deref(), Encoder::text);
+            out.option(module.timings, |out, timings| {
+                out.integer(timings.cas.into());
+                out.integer(timings.row_to_column.into());
+                out.integer(timings.precharge.into());
+                out.integer(timings.active.into());
+            });
+        });
+        out.option(self.pressure, encode_pressure);
+        out.option(self.compressed, |out, compressed| {
+            out.integer(compressed.original);
+            out.integer(compressed.stored);
+        });
+        out.option(self.rates, |out, rates| {
+            out.integer(rates.hard_faults);
+            out.integer(rates.swapped_in);
+            out.integer(rates.swapped_out);
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if !(1..=3).contains(&version) {
+            return None;
+        }
+        let mut snapshot = Self {
+            total: input.integer()?,
+            available: input.integer()?,
+            cached: input.integer()?,
+            swap_total: input.integer()?,
+            swap_free: input.integer()?,
+            details: if version == 1 {
+                None
+            } else {
+                input.option(|input| {
+                    Some(MemoryDetails {
+                        free: input.integer()?,
+                        committed: input.integer()?,
+                        commit_limit: input.integer()?,
+                        active: input.integer()?,
+                        inactive: input.integer()?,
+                        anonymous: input.integer()?,
+                        mapped: input.integer()?,
+                        shared: input.integer()?,
+                        buffers: input.integer()?,
+                        slab_reclaimable: input.integer()?,
+                        slab_unreclaimable: input.integer()?,
+                        page_tables: input.integer()?,
+                        kernel_stacks: input.integer()?,
+                        dirty: input.integer()?,
+                    })
+                })?
+            },
+            ..Default::default()
+        };
+        if version < 3 {
+            return Some(snapshot);
+        }
+        let info = MemoryInfo {
+            slots: input.option(Decoder::small_integer)?,
+            modules: input.list(|input| {
+                Some(MemoryModule {
+                    size: input.integer()?,
+                    kind: input.option(|input| input.text().map(str::to_owned))?,
+                    speed: input.option(Decoder::small_integer)?,
+                    brand: input.option(|input| input.text().map(str::to_owned))?,
+                    part: input.option(|input| input.text().map(str::to_owned))?,
+                    timings: input.option(|input| {
+                        Some(MemoryTimings {
+                            cas: input.small_integer()?,
+                            row_to_column: input.small_integer()?,
+                            precharge: input.small_integer()?,
+                            active: input.small_integer()?,
+                        })
+                    })?,
+                })
+            })?,
+        };
+        snapshot.info = info.into();
+        snapshot.pressure = input.option(decode_pressure)?;
+        snapshot.compressed = input.option(|input| {
+            Some(CompressedMemory {
+                original: input.integer()?,
+                stored: input.integer()?,
+            })
+        })?;
+        snapshot.rates = input.option(|input| {
+            Some(MemoryRates {
+                hard_faults: input.integer()?,
+                swapped_in: input.integer()?,
+                swapped_out: input.integer()?,
+            })
+        })?;
+        Some(snapshot)
+    }
+
+    fn restore(records: Vec<(Timestamp, Self)>) -> Option<Self> {
+        let history: MemoryHistory = rebuild_history(&records, Self::measured);
+        let (_, mut snapshot) = records.into_iter().next_back()?;
+        snapshot.history = history.metrics();
+        snapshot.history_end = history.end();
+        Some(snapshot)
+    }
+}
+
+impl Recordable for GpuSnapshot {
+    const NAME: &'static str = "gpu";
+    /// Version 2 added the kind of memory.
+    const VERSION: u16 = 2;
+    const LOOKBACK: Duration = Duration::from_secs(GpuHistory::LEN as u64);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.list(&self.gpus, |out, gpu| {
+            out.text(&gpu.info.name);
+            out.text(&gpu.info.address);
+            out.option(gpu.info.integrated, Encoder::flag);
+            out.flag(gpu.asleep);
+            out.option(gpu.pcie, encode_links);
+
+            // Without `..`, so that a new field cannot be forgotten here.
+            let GpuReadings {
+                usage,
+                engines,
+                vram,
+                vram_kind,
+                shared,
+                clocks,
+                temperature_celsius,
+            } = gpu.readings;
+            out.option(usage, Encoder::hundredths);
+            out.option(engines, |out, engines| {
+                out.hundredths(engines.render);
+                out.hundredths(engines.compute);
+                out.hundredths(engines.copy);
+                match engines.video {
+                    VideoUsage::Separate { decode, encode } => {
+                        out.integer(0);
+                        out.hundredths(decode);
+                        out.hundredths(encode);
+                    }
+                    VideoUsage::Combined(usage) => {
+                        out.integer(1);
+                        out.hundredths(usage);
+                    }
+                }
+            });
+            for memory in [vram, shared] {
+                out.option(memory, |out, memory| {
+                    out.integer(memory.used);
+                    out.integer(memory.total);
+                });
+            }
+            out.option(clocks.core_mhz, Encoder::hundredths);
+            out.option(clocks.core_limit_mhz, Encoder::hundredths);
+            out.option(clocks.memory_mhz, Encoder::hundredths);
+            out.option(temperature_celsius, Encoder::celsius);
+            out.option(vram_kind.map(VramKind::label), Encoder::text);
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if !(1..=2).contains(&version) {
+            return None;
+        }
+        let memory = |input: &mut Decoder| {
+            Some(GpuMemory {
+                used: input.integer()?,
+                total: input.integer()?,
+            })
+        };
+        let gpus = input.list(|input| {
+            let info = GpuInfo {
+                name: input.text()?.to_owned(),
+                address: input.text()?.to_owned(),
+                integrated: input.option(Decoder::flag)?,
+            };
+            Some(Gpu {
+                info: info.into(),
+                asleep: input.flag()?,
+                pcie: input.option(decode_links)?,
+                readings: GpuReadings {
+                    usage: input.option(Decoder::hundredths)?,
+                    engines: input.option(|input| {
+                        Some(GpuEngines {
+                            render: input.hundredths()?,
+                            compute: input.hundredths()?,
+                            copy: input.hundredths()?,
+                            video: match input.integer()? {
+                                0 => VideoUsage::Separate {
+                                    decode: input.hundredths()?,
+                                    encode: input.hundredths()?,
+                                },
+                                1 => VideoUsage::Combined(input.hundredths()?),
+                                _ => return None,
+                            },
+                        })
+                    })?,
+                    vram: input.option(memory)?,
+                    shared: input.option(memory)?,
+                    clocks: GpuClocks {
+                        core_mhz: input.option(Decoder::hundredths)?,
+                        core_limit_mhz: input.option(Decoder::hundredths)?,
+                        memory_mhz: input.option(Decoder::hundredths)?,
+                    },
+                    temperature_celsius: input.option(Decoder::celsius)?,
+                    vram_kind: if version == 1 {
+                        None
+                    } else {
+                        input.option(|input| VramKind::from_label(input.text()?))?
+                    },
+                },
+                history: Lines::default(),
+                temperatures: Temperatures::default(),
+            })
+        })?;
+        Some(Self {
+            gpus,
+            history_end: 0,
+        })
+    }
+
+    fn restore(records: Vec<(Timestamp, Self)>) -> Option<Self> {
+        let history: GpuHistory = rebuild_history(&records, |record| Some(record.measured()));
+        let temperatures: TemperatureHistory<_> =
+            rebuild_history(&records, |record| Some(record.measured_temperatures()));
+        let (_, mut snapshot) = records.into_iter().next_back()?;
+        snapshot.set_history(&history);
+        snapshot.set_temperatures(&temperatures);
+        Some(snapshot)
+    }
+}
+
+impl Recordable for DiskSnapshot {
+    const NAME: &'static str = "disk";
+    const VERSION: u16 = 1;
+    const LOOKBACK: Duration = Duration::from_secs(DiskHistory::LEN as u64);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.list(&self.disks, |out, disk| {
+            // Without `..`, so that a new field cannot be forgotten here.
+            let DiskInfo {
+                name,
+                model,
+                size,
+                kind,
+                connection,
+                removable,
+            } = &*disk.info;
+            out.text(name);
+            out.option(model.as_deref(), Encoder::text);
+            out.integer(*size);
+            out.option(kind.map(DiskKind::label), Encoder::text);
+            out.option(connection.map(DiskConnection::label), Encoder::text);
+            out.flag(*removable);
+
+            out.option(disk.activity, |out, activity| {
+                out.hundredths(activity.busy);
+                for traffic in [activity.reads, activity.writes] {
+                    out.integer(traffic.bytes);
+                    out.hundredths(traffic.requests);
+                    out.option(traffic.latency, Encoder::hundredths);
+                }
+                out.hundredths(activity.queue);
+            });
+            out.list(&disk.volumes, encode_volume);
+        });
+        out.option(self.pressure, encode_pressure);
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if version != 1 {
+            return None;
+        }
+        let traffic = |input: &mut Decoder| {
+            Some(DiskTraffic {
+                bytes: input.integer()?,
+                requests: input.hundredths()?,
+                latency: input.option(Decoder::hundredths)?,
+            })
+        };
+        let disks = input.list(|input| {
+            let info = DiskInfo {
+                name: input.text()?.to_owned(),
+                model: input.option(|input| input.text().map(str::to_owned))?,
+                size: input.integer()?,
+                kind: input.option(|input| DiskKind::from_label(input.text()?))?,
+                connection: input.option(|input| DiskConnection::from_label(input.text()?))?,
+                removable: input.flag()?,
+            };
+            Some(Disk {
+                info: info.into(),
+                activity: input.option(|input| {
+                    Some(DiskActivity {
+                        busy: input.hundredths()?,
+                        reads: traffic(input)?,
+                        writes: traffic(input)?,
+                        queue: input.hundredths()?,
+                    })
+                })?,
+                volumes: input.list(decode_volume)?,
+                history: Lines::default(),
+            })
+        })?;
+        Some(Self {
+            disks,
+            pressure: input.option(decode_pressure)?,
+            history_end: 0,
+        })
+    }
+
+    fn restore(records: Vec<(Timestamp, Self)>) -> Option<Self> {
+        let history: DiskHistory = rebuild_history(&records, |record| Some(record.measured()));
+        let (_, mut snapshot) = records.into_iter().next_back()?;
+        snapshot.set_history(&history);
+        Some(snapshot)
+    }
+}
+
+impl Recordable for SsdSnapshot {
+    const NAME: &'static str = "ssd";
+    const VERSION: u16 = 1;
+    /// All of them, so that the chart of the temperature is the same in the past.
+    const RECORD_EVERY: Duration = Self::EVERY;
+    const LOOKBACK: Duration =
+        Duration::from_secs(Self::EVERY.as_secs() * TemperatureHistory::<SsdInfo>::LEN as u64);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.list(&self.ssds, |out, ssd| {
+            out.text(&ssd.info.name);
+            out.option(ssd.info.firmware.as_deref(), Encoder::text);
+            out.option(ssd.info.temperature_limit_celsius, Encoder::celsius);
+            out.option(ssd.temperature_celsius, Encoder::celsius);
+            out.option(ssd.pcie, encode_links);
+            out.option(ssd.health.as_ref(), |out, health| {
+                // Without `..`, so that a new field cannot be forgotten here.
+                let SsdHealth {
+                    updated,
+                    warnings,
+                    wear,
+                    spare,
+                    read,
+                    written,
+                    hours_on,
+                    power_cycles,
+                    unsafe_shutdowns,
+                    media_errors,
+                } = health;
+                out.option(updated.map(|time| time.0), Encoder::integer);
+                out.list(warnings, |out, warning| out.text(warning.code()));
+                out.option(*wear, Encoder::hundredths);
+                out.option(*spare, Encoder::hundredths);
+                for count in [
+                    read,
+                    written,
+                    hours_on,
+                    power_cycles,
+                    unsafe_shutdowns,
+                    media_errors,
+                ] {
+                    out.option(*count, Encoder::integer);
+                }
+            });
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if version != 1 {
+            return None;
+        }
+        let ssds = input.list(|input| {
+            let info = SsdInfo {
+                name: input.text()?.to_owned(),
+                firmware: input.option(|input| input.text().map(str::to_owned))?,
+                temperature_limit_celsius: input.option(Decoder::celsius)?,
+            };
+            Some(Ssd {
+                info: info.into(),
+                temperature_celsius: input.option(Decoder::celsius)?,
+                temperatures: Temperatures::default(),
+                pcie: input.option(decode_links)?,
+                health: input.option(|input| {
+                    Some(SsdHealth {
+                        updated: input.option(Decoder::integer)?.map(Timestamp),
+                        warnings: input.list(|input| SsdWarning::from_code(input.text()?))?,
+                        wear: input.option(Decoder::hundredths)?,
+                        spare: input.option(Decoder::hundredths)?,
+                        read: input.option(Decoder::integer)?,
+                        written: input.option(Decoder::integer)?,
+                        hours_on: input.option(Decoder::integer)?,
+                        power_cycles: input.option(Decoder::integer)?,
+                        unsafe_shutdowns: input.option(Decoder::integer)?,
+                        media_errors: input.option(Decoder::integer)?,
+                    })
+                })?,
+            })
+        })?;
+        Some(Self { ssds })
+    }
+
+    fn restore(records: Vec<(Timestamp, Self)>) -> Option<Self> {
+        let temperatures: TemperatureHistory<_> =
+            rebuild_history(&records, |record| Some(record.measured_temperatures()));
+        let (_, mut snapshot) = records.into_iter().next_back()?;
+        snapshot.set_temperatures(&temperatures);
+        Some(snapshot)
+    }
+}
+
+fn encode_pressure(out: &mut Encoder, pressure: Pressure) {
+    out.hundredths(pressure.some);
+    out.hundredths(pressure.full);
+}
+
+fn decode_pressure(input: &mut Decoder) -> Option<Pressure> {
+    Some(Pressure {
+        some: input.hundredths()?,
+        full: input.hundredths()?,
+    })
+}
+
+fn encode_links(out: &mut Encoder, links: PcieLinks) {
+    for link in [links.current, links.max] {
+        out.hundredths(link.speed);
+        out.integer(link.lanes.into());
+    }
+}
+
+fn decode_links(input: &mut Decoder) -> Option<PcieLinks> {
+    let mut link = || {
+        Some(PcieLink {
+            speed: input.hundredths()?,
+            lanes: input.small_integer()?,
+        })
+    };
+    Some(PcieLinks {
+        current: link()?,
+        max: link()?,
+    })
+}
+
+/// The chart as it was at the last record, with a gap wherever nothing was recorded for a while.
+fn rebuild_history<R: Recordable, T>(
+    records: &[(Timestamp, R)],
+    sample: impl Fn(&R) -> Option<T>,
+) -> History<T> {
+    let mut history = History::default();
+    let mut previous: Option<Timestamp> = None;
+    for (time, record) in records {
+        if previous.is_some_and(|previous| time.since(previous) > R::RECORD_EVERY * 3) {
+            history.mark_gap();
+        }
+        match sample(record) {
+            Some(sample) => history.push(sample),
+            None => history.mark_gap(),
+        }
+        previous = Some(*time);
+    }
+    history
+}
+
+impl Recordable for AppListSnapshot {
+    const NAME: &'static str = "apps";
+    /// Version 1 had no PIDs.
+    const VERSION: u16 = 2;
+    /// They take about 1 KB per record.
+    const RECORD_EVERY: Duration = Duration::from_secs(5);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.list(&self.apps, |out, app| {
+            out.text(&app.id);
+            out.text(&app.name);
+            out.integer(app.processes.into());
+            out.option(app.pids.as_ref(), |out, pids| {
+                out.list(pids, |out, pid| out.integer((*pid).into()));
+            });
+            out.option(app.cpu, Encoder::hundredths);
+            out.option(app.memory, Encoder::integer);
+            out.option(app.gpu, Encoder::hundredths);
+            out.option(app.network, |out, network| {
+                out.integer(network.received);
+                out.integer(network.sent);
+            });
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if !(1..=2).contains(&version) {
+            return None;
+        }
+        let apps = input.list(|input| {
+            Some(AppInfo {
+                id: input.text()?.into(),
+                name: input.text()?.into(),
+                processes: input.small_integer()?,
+                pids: if version == 1 {
+                    None
+                } else {
+                    input.option(|input| input.list(Decoder::small_integer))?
+                },
+                cpu: input.option(Decoder::hundredths)?,
+                memory: input.option(Decoder::integer)?,
+                gpu: input.option(Decoder::hundredths)?,
+                network: input.option(|input| {
+                    Some(NetworkRates {
+                        received: input.integer()?,
+                        sent: input.integer()?,
+                    })
+                })?,
+                live: None,
+            })
+        })?;
+        Some(Self { apps })
+    }
+}
+
+impl Recordable for ProcessListSnapshot {
+    const NAME: &'static str = "processes";
+    /// Version 1 had no parents, and version 2 did not tell what is a process's own memory.
+    const VERSION: u16 = 3;
+    /// Hundreds of processes take over 10 KB per record.
+    const RECORD_EVERY: Duration = Duration::from_secs(10);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.list(&self.processes, |out, process| {
+            out.integer(process.pid.into());
+            out.text(&process.name);
+            out.option(process.cpu, Encoder::hundredths);
+            out.integer(process.rss_bytes);
+            out.integer(state_letter(process.state).into());
+            out.option(process.parent.map(u64::from), Encoder::integer);
+            out.option(process.own_bytes, Encoder::integer);
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if !(1..=3).contains(&version) {
+            return None;
+        }
+        let processes = input.list(|input| {
+            Some(ProcessInfo {
+                pid: input.small_integer()?,
+                name: input.text()?.into(),
+                cpu: input.option(Decoder::hundredths)?,
+                rss_bytes: input.integer()?,
+                state: ProcessState::from_letter(char::from_u32(input.small_integer()?)?),
+                parent: if version == 1 {
+                    None
+                } else {
+                    input.option(Decoder::small_integer)?
+                },
+                own_bytes: if version < 3 {
+                    None
+                } else {
+                    input.option(Decoder::integer)?
+                },
+                live: None,
+            })
+        })?;
+        Some(Self { processes })
+    }
+}
+
+impl Recordable for SystemSnapshot {
+    const NAME: &'static str = "system";
+    const VERSION: u16 = 1;
+    /// It changes slowly.
+    const RECORD_EVERY: Duration = Duration::from_secs(10);
+
+    fn encode(&self, out: &mut Encoder) {
+        // Without `..`, so that a new field cannot be forgotten here.
+        let SystemInfo {
+            host_name,
+            os,
+            kernel,
+            architecture,
+            desktop,
+            session,
+            chassis,
+            model,
+            board,
+            firmware,
+        } = &*self.info;
+        let FirmwareInfo {
+            vendor,
+            version,
+            date,
+            uefi,
+            secure_boot,
+        } = firmware;
+        for text in [
+            host_name,
+            os,
+            kernel,
+            architecture,
+            desktop,
+            session,
+            model,
+            board,
+            vendor,
+            version,
+            date,
+        ] {
+            out.option(text.as_deref(), Encoder::text);
+        }
+        out.option(chassis.map(Chassis::label), Encoder::text);
+        out.flag(*uefi);
+        out.option(*secure_boot, Encoder::flag);
+
+        out.option(self.uptime, Encoder::integer);
+        out.option(self.load, |out, load| {
+            out.hundredths(load.one);
+            out.hundredths(load.five);
+            out.hundredths(load.fifteen);
+        });
+        out.list(&self.displays, |out, display| {
+            out.text(&display.connector);
+            out.option(display.name.as_deref(), Encoder::text);
+            out.option(display.resolution, |out, (width, height)| {
+                out.integer(width.into());
+                out.integer(height.into());
+            });
+            out.option(display.diagonal_inches, Encoder::hundredths);
+        });
+        out.list(&self.batteries, |out, battery| {
+            out.text(&battery.name);
+            out.option(battery.charge, Encoder::hundredths);
+            out.option(battery.state.map(BatteryState::label), Encoder::text);
+            out.option(battery.health, Encoder::hundredths);
+            out.option(battery.cycles, |out, cycles| out.integer(cycles.into()));
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if version != 1 {
+            return None;
+        }
+        let mut text = || input.option(|input| input.text().map(str::to_owned));
+        // In the same order as they were written.
+        let mut info = SystemInfo {
+            host_name: text()?,
+            os: text()?,
+            kernel: text()?,
+            architecture: text()?,
+            desktop: text()?,
+            session: text()?,
+            model: text()?,
+            board: text()?,
+            chassis: None,
+            firmware: FirmwareInfo {
+                vendor: text()?,
+                version: text()?,
+                date: text()?,
+                uefi: false,
+                secure_boot: None,
+            },
+        };
+        info.chassis = input.option(|input| Chassis::from_label(input.text()?))?;
+        info.firmware.uefi = input.flag()?;
+        info.firmware.secure_boot = input.option(Decoder::flag)?;
+        Some(Self {
+            info: info.into(),
+            uptime: input.option(Decoder::integer)?,
+            load: input.option(|input| {
+                Some(LoadAverage {
+                    one: input.hundredths()?,
+                    five: input.hundredths()?,
+                    fifteen: input.hundredths()?,
+                })
+            })?,
+            displays: input.list(|input| {
+                Some(Display {
+                    connector: input.text()?.to_owned(),
+                    name: input.option(|input| input.text().map(str::to_owned))?,
+                    resolution: input
+                        .option(|input| Some((input.small_integer()?, input.small_integer()?)))?,
+                    diagonal_inches: input.option(Decoder::hundredths)?,
+                })
+            })?,
+            batteries: input.list(|input| {
+                Some(Battery {
+                    name: input.text()?.to_owned(),
+                    charge: input.option(Decoder::hundredths)?,
+                    state: input.option(|input| BatteryState::from_label(input.text()?))?,
+                    health: input.option(Decoder::hundredths)?,
+                    cycles: input.option(Decoder::small_integer)?,
+                })
+            })?,
+        })
+    }
+}
+
+impl Recordable for NetworkSnapshot {
+    const NAME: &'static str = "network";
+    const VERSION: u16 = 1;
+    /// All of them, so that the chart is the same in the past. An adapter takes about 50 bytes.
+    const RECORD_EVERY: Duration = Duration::from_secs(1);
+    const LOOKBACK: Duration = Duration::from_secs(NetworkHistory::LEN as u64);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.list(&self.adapters, |out, adapter| {
+            // Without `..`, so that a new field cannot be forgotten here.
+            let NetworkAdapter {
+                info,
+                connected,
+                link_mbps,
+                addresses,
+                rates,
+                total,
+                chart: _,
+            } = adapter;
+            out.text(&info.name);
+            out.option(info.model.as_deref(), Encoder::text);
+            out.text(info.kind.label());
+            out.flag(*connected);
+            out.option(*link_mbps, |out, speed| out.integer(speed.into()));
+            out.list(addresses, |out, address| out.text(&address.to_string()));
+            out.option(*rates, |out, rates| {
+                out.integer(rates.received);
+                out.integer(rates.sent);
+            });
+            out.option(*total, |out, total| {
+                out.integer(total.received);
+                out.integer(total.sent);
+            });
+        });
+        out.list(&self.shares, |out, share| {
+            out.text(&share.source);
+            encode_volume(out, &share.volume);
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if version != 1 {
+            return None;
+        }
+        Some(Self {
+            adapters: input.list(|input| {
+                let info = NetworkAdapterInfo {
+                    name: input.text()?.to_owned(),
+                    model: input.option(|input| input.text().map(str::to_owned))?,
+                    kind: AdapterKind::from_label(input.text()?)?,
+                };
+                Some(NetworkAdapter {
+                    info: info.into(),
+                    connected: input.flag()?,
+                    link_mbps: input.option(Decoder::small_integer)?,
+                    addresses: input.list(|input| input.text()?.parse().ok())?,
+                    rates: input.option(|input| {
+                        Some(NetworkRates {
+                            received: input.integer()?,
+                            sent: input.integer()?,
+                        })
+                    })?,
+                    total: input.option(|input| {
+                        Some(NetworkTotal {
+                            received: input.integer()?,
+                            sent: input.integer()?,
+                        })
+                    })?,
+                    chart: TrafficChart::default(),
+                })
+            })?,
+            shares: input.list(|input| {
+                Some(NetworkShare {
+                    source: input.text()?.to_owned(),
+                    volume: decode_volume(input)?,
+                })
+            })?,
+            history_end: 0,
+        })
+    }
+
+    fn restore(records: Vec<(Timestamp, Self)>) -> Option<Self> {
+        let history: NetworkHistory = rebuild_history(&records, |record| Some(record.measured()));
+        let (_, mut snapshot) = records.into_iter().next_back()?;
+        snapshot.set_history(&history);
+        Some(snapshot)
+    }
+}
+
+impl Recordable for TrafficHistorySnapshot {
+    const NAME: &'static str = "traffic-history";
+    const VERSION: u16 = 1;
+    /// An adapter takes about 1 KB, and changes little in the meantime.
+    const RECORD_EVERY: Duration = Duration::from_secs(10 * 60);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.option(self.keeper.as_ref(), |out, keeper| {
+            // Without `..`, so that a new field cannot be forgotten here.
+            let TrafficKeeper {
+                name,
+                status,
+                updated,
+                // What to do about it now is of no use later.
+                setup: _,
+            } = keeper;
+            out.text(name);
+            out.text(status.code());
+            out.option(updated.map(|time| time.0), Encoder::integer);
+        });
+        out.list(&self.adapters, |out, adapter| {
+            let AdapterTraffic {
+                name,
+                since,
+                hours,
+                days,
+                months,
+            } = adapter;
+            out.text(name);
+            out.option(since.map(|time| time.0), Encoder::integer);
+            for periods in [hours, days, months] {
+                out.list(periods, |out, period| {
+                    out.integer(period.start.0);
+                    out.option(period.traffic, |out, traffic| {
+                        out.integer(traffic.received);
+                        out.integer(traffic.sent);
+                    });
+                });
+            }
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if version != 1 {
+            return None;
+        }
+        let periods = |input: &mut Decoder| {
+            input.list(|input| {
+                Some(TrafficPeriod {
+                    start: Timestamp(input.integer()?),
+                    traffic: input.option(|input| {
+                        Some(NetworkTotal {
+                            received: input.integer()?,
+                            sent: input.integer()?,
+                        })
+                    })?,
+                })
+            })
+        };
+        Some(Self {
+            keeper: input.option(|input| {
+                Some(TrafficKeeper {
+                    name: input.text()?.to_owned(),
+                    status: KeeperStatus::from_code(input.text()?)?,
+                    updated: input.option(Decoder::integer)?.map(Timestamp),
+                    setup: Vec::new(),
+                })
+            })?,
+            adapters: input.list(|input| {
+                Some(AdapterTraffic {
+                    name: input.text()?.to_owned(),
+                    since: input.option(Decoder::integer)?.map(Timestamp),
+                    hours: periods(input)?,
+                    days: periods(input)?,
+                    months: periods(input)?,
+                })
+            })?,
+        })
+    }
+}
+
+fn encode_volume(out: &mut Encoder, volume: &Volume) {
+    out.text(&volume.mount_point);
+    out.text(&volume.filesystem);
+    out.option(volume.space, |out, space| {
+        out.integer(space.used);
+        out.integer(space.available);
+        out.integer(space.total);
+    });
+}
+
+fn decode_volume(input: &mut Decoder) -> Option<Volume> {
+    Some(Volume {
+        mount_point: input.text()?.to_owned(),
+        filesystem: input.text()?.to_owned(),
+        space: input.option(|input| {
+            Some(VolumeSpace {
+                used: input.integer()?,
+                available: input.integer()?,
+                total: input.integer()?,
+            })
+        })?,
+    })
+}
+
+impl Recordable for DockerSnapshot {
+    const NAME: &'static str = "docker";
+    const VERSION: u16 = 1;
+    /// A dozen containers and as many images take about 2 KB per record.
+    const RECORD_EVERY: Duration = Duration::from_secs(10);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.integer(match self.status {
+            DockerStatus::NotInstalled => 0,
+            DockerStatus::NotRunning => 1,
+            DockerStatus::Denied => 2,
+            DockerStatus::Unreachable => 3,
+            DockerStatus::Running => 4,
+        });
+        out.option(self.containers.as_ref(), |out, containers| {
+            out.list(containers, |out, container| {
+                out.text(&container.id);
+                out.text(&container.name);
+                out.text(&container.image);
+                out.text(&container.image_id);
+                out.integer(match container.state {
+                    ContainerState::Other => 0,
+                    ContainerState::Created => 1,
+                    ContainerState::Running => 2,
+                    ContainerState::Paused => 3,
+                    ContainerState::Restarting => 4,
+                    ContainerState::Exited => 5,
+                    ContainerState::Removing => 6,
+                    ContainerState::Dead => 7,
+                });
+                out.text(&container.status);
+                out.option(container.cpu, Encoder::hundredths);
+                out.option(container.memory, Encoder::integer);
+            });
+        });
+        out.option(self.images.as_ref(), |out, images| {
+            out.list(images, |out, image| {
+                out.text(&image.id);
+                out.list(&image.tags, |out, tag| out.text(tag));
+                out.integer(image.size);
+            });
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if version != 1 {
+            return None;
+        }
+        let status = match input.integer()? {
+            0 => DockerStatus::NotInstalled,
+            1 => DockerStatus::NotRunning,
+            2 => DockerStatus::Denied,
+            3 => DockerStatus::Unreachable,
+            4 => DockerStatus::Running,
+            _ => return None,
+        };
+        let container = |input: &mut Decoder| {
+            Some(ContainerInfo {
+                id: input.text()?.into(),
+                name: input.text()?.into(),
+                image: input.text()?.into(),
+                image_id: input.text()?.into(),
+                state: match input.integer()? {
+                    0 => ContainerState::Other,
+                    1 => ContainerState::Created,
+                    2 => ContainerState::Running,
+                    3 => ContainerState::Paused,
+                    4 => ContainerState::Restarting,
+                    5 => ContainerState::Exited,
+                    6 => ContainerState::Removing,
+                    7 => ContainerState::Dead,
+                    _ => return None,
+                },
+                status: input.text()?.into(),
+                cpu: input.option(Decoder::hundredths)?,
+                memory: input.option(Decoder::integer)?,
+                live: None,
+            })
+        };
+        let image = |input: &mut Decoder| {
+            Some(ImageInfo {
+                id: input.text()?.into(),
+                tags: input.list(|input| input.text().map(Into::into))?,
+                size: input.integer()?,
+                live: None,
+            })
+        };
+        Some(Self {
+            status,
+            containers: input.option(|input| input.list(container))?,
+            images: input.option(|input| input.list(image))?,
+        })
+    }
+}
+
+impl Recordable for LoadFailureSnapshot {
+    const NAME: &'static str = "load-failures";
+    const VERSION: u16 = 1;
+    /// They rarely change.
+    const RECORD_EVERY: Duration = Duration::from_secs(10);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.list(&self.collectors, |out, collector| {
+            out.text(&collector.collector);
+            out.list(&collector.failures, |out, failure| {
+                out.text(&failure.what);
+                out.text(&failure.source);
+                match &failure.cause {
+                    FailureCause::Missing => out.integer(0),
+                    FailureCause::Denied => out.integer(1),
+                    FailureCause::Malformed => out.integer(2),
+                    FailureCause::Unsupported => out.integer(3),
+                    FailureCause::Other(message) => {
+                        out.integer(4);
+                        out.text(message);
+                    }
+                }
+            });
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if version != 1 {
+            return None;
+        }
+        let collectors = input.list(|input| {
+            Some(CollectorFailures {
+                collector: input.text()?.to_owned().into(),
+                failures: input.list(|input| {
+                    Some(Failure {
+                        what: input.text()?.to_owned().into(),
+                        source: input.text()?.to_owned().into(),
+                        cause: match input.integer()? {
+                            0 => FailureCause::Missing,
+                            1 => FailureCause::Denied,
+                            2 => FailureCause::Malformed,
+                            3 => FailureCause::Unsupported,
+                            4 => FailureCause::Other(input.text()?.to_owned()),
+                            _ => return None,
+                        },
+                    })
+                })?,
+            })
+        })?;
+        Some(Self { collectors })
+    }
+}
+
+fn state_letter(state: ProcessState) -> u32 {
+    let letter = match state {
+        ProcessState::Running => 'R',
+        ProcessState::Sleeping => 'S',
+        ProcessState::DiskSleep => 'D',
+        ProcessState::Stopped => 'T',
+        ProcessState::Zombie => 'Z',
+        ProcessState::Idle => 'I',
+        ProcessState::Other(letter) => letter,
+    };
+    letter.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{
+        DiskMetric, GpuMetric, LiveApp, LiveContainer, LiveImage, LiveProcess, MemoryMetric,
+        NetworkMetric,
+    };
+
+    fn round_trip<T: Recordable>(snapshot: &T) -> T {
+        let mut encoder = Encoder::default();
+        snapshot.encode(&mut encoder);
+        let bytes = encoder.into_bytes();
+        for end in 0..bytes.len() {
+            let cut = T::decode(T::VERSION, &mut Decoder::new(&bytes[..end]));
+            assert!(cut.is_none(), "accepted a record cut at {end}");
+        }
+        assert!(T::decode(T::VERSION + 1, &mut Decoder::new(&bytes)).is_none());
+        T::decode(T::VERSION, &mut Decoder::new(&bytes)).unwrap()
+    }
+
+    fn cpu(total: Option<f32>) -> CpuSnapshot {
+        CpuSnapshot {
+            info: CpuInfo {
+                model: Some("Chip".into()),
+                cores: 1,
+                threads: 2,
+            }
+            .into(),
+            sensors: CpuSensors {
+                clocks: vec![CoreClock { id: 1, mhz: 3700. }],
+                limit_mhz: Some(4673.82),
+                temperature_celsius: None,
+            },
+            usage: total.map(|total| CpuUsage {
+                total,
+                cores: vec![
+                    CoreUsage {
+                        id: 1,
+                        usage: Some(99.5),
+                        asleep: Some(0),
+                    },
+                    CoreUsage {
+                        id: 2,
+                        usage: Some(0.),
+                        asleep: Some(97),
+                    },
+                    CoreUsage {
+                        id: 3,
+                        usage: None,
+                        asleep: None,
+                    },
+                ],
+            }),
+            history: [].into(),
+            core_history: Vec::new(),
+            history_end: 0,
+            temperatures: Temperatures::default(),
+        }
+    }
+
+    #[test]
+    fn a_cpu_recorded_without_sleep_is_still_understood() {
+        let mut old = Encoder::default();
+        old.option(Some("Chip"), Encoder::text);
+        old.integer(1);
+        old.integer(2);
+        old.list(&[(1, 3700)], |out, &(id, mhz)| {
+            out.integer(id);
+            out.integer(mhz);
+        });
+        old.option(Some(4673.82), Encoder::hundredths);
+        old.option(None, Encoder::celsius);
+        old.option(Some(12.25), |out, total| {
+            out.hundredths(total);
+            out.list(&[(1, 99.5)], |out, &(id, usage)| {
+                out.integer(id);
+                out.hundredths(usage);
+            });
+        });
+        let old = old.into_bytes();
+        let mut expected = cpu(Some(12.25));
+        expected.usage.as_mut().unwrap().cores = vec![CoreUsage {
+            id: 1,
+            usage: Some(99.5),
+            asleep: None,
+        }];
+        assert_eq!(
+            CpuSnapshot::decode(1, &mut Decoder::new(&old)),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn snapshots_survive_a_round_trip() {
+        assert_eq!(round_trip(&cpu(Some(12.25))), cpu(Some(12.25)));
+        assert_eq!(round_trip(&cpu(None)), cpu(None));
+
+        let memory = MemorySnapshot {
+            total: 1 << 40,
+            available: 300,
+            cached: 0,
+            swap_total: 127,
+            swap_free: 128,
+            // All different, so that none can be swapped with another.
+            details: Some(MemoryDetails {
+                free: 1,
+                committed: 1 << 41,
+                commit_limit: 2,
+                active: 3,
+                inactive: 4,
+                anonymous: 5,
+                mapped: 6,
+                shared: 7,
+                buffers: 8,
+                slab_reclaimable: 9,
+                slab_unreclaimable: 10,
+                page_tables: 11,
+                kernel_stacks: 12,
+                dirty: 13,
+            }),
+            info: MemoryInfo {
+                slots: Some(4),
+                modules: vec![
+                    MemoryModule {
+                        size: 1 << 34,
+                        kind: Some("DDR4".into()),
+                        speed: Some(3200),
+                        brand: Some("Brand".into()),
+                        part: Some("Part".into()),
+                        timings: Some(MemoryTimings {
+                            cas: 16,
+                            row_to_column: 18,
+                            precharge: 19,
+                            active: 38,
+                        }),
+                    },
+                    MemoryModule {
+                        size: 1,
+                        kind: None,
+                        speed: None,
+                        brand: None,
+                        part: None,
+                        timings: None,
+                    },
+                ],
+            }
+            .into(),
+            pressure: Some(Pressure {
+                some: 12.25,
+                full: 0.5,
+            }),
+            compressed: Some(CompressedMemory {
+                original: 14,
+                stored: 15,
+            }),
+            rates: Some(MemoryRates {
+                hard_faults: 16,
+                swapped_in: 17,
+                swapped_out: 18,
+            }),
+            history: Lines::default(),
+            history_end: 0,
+        };
+        assert_eq!(round_trip(&memory), memory);
+        assert_eq!(
+            round_trip(&MemorySnapshot::default()),
+            MemorySnapshot::default()
+        );
+
+        let process = |pid, parent, cpu, state| ProcessInfo {
+            pid,
+            parent,
+            name: "tmux: ñ".into(),
+            cpu,
+            rss_bytes: 123_456_789,
+            own_bytes: parent.map(|_| 23_456_789),
+            state,
+            live: None,
+        };
+        let list = ProcessListSnapshot {
+            processes: vec![
+                process(1, Some(0), Some(150.5), ProcessState::Running),
+                process(u32::MAX, None, None, ProcessState::Other('X')),
+            ],
+        };
+        assert_eq!(round_trip(&list), list);
+        let mut live = list.clone();
+        live.processes[0].live = Some(LiveProcess { start_time: 5 });
+        assert_eq!(round_trip(&live), list, "nobody can act on the past");
+    }
+
+    #[test]
+    fn processes_of_older_versions_still_decode() {
+        let encoded = |parent: Option<u64>| {
+            let mut encoder = Encoder::default();
+            encoder.integer(2);
+            for pid in [7, 8] {
+                encoder.integer(pid);
+                encoder.text("bash");
+                encoder.option(Some(1.5), Encoder::hundredths);
+                encoder.integer(100);
+                encoder.integer('S'.into());
+                if parent.is_some() {
+                    encoder.option(parent, Encoder::integer);
+                }
+            }
+            encoder.into_bytes()
+        };
+        let decoded = |version, parent| {
+            let bytes = encoded(parent);
+            let list = ProcessListSnapshot::decode(version, &mut Decoder::new(&bytes));
+            list.unwrap().processes
+        };
+        let process = |pid, parent| ProcessInfo {
+            pid,
+            name: "bash".into(),
+            parent,
+            cpu: Some(1.5),
+            rss_bytes: 100,
+            own_bytes: None,
+            state: ProcessState::Sleeping,
+            live: None,
+        };
+        assert_eq!(decoded(1, None), [process(7, None), process(8, None)]);
+        assert_eq!(
+            decoded(2, Some(5)),
+            [process(7, Some(5)), process(8, Some(5))]
+        );
+    }
+
+    #[test]
+    fn apps_survive_a_round_trip_without_the_means_to_act_on_them() {
+        let measured = AppInfo {
+            id: "org.example.App".into(),
+            name: "App".into(),
+            processes: 2,
+            pids: Some(vec![5, 4_194_304]),
+            cpu: Some(150.5),
+            memory: Some(1 << 33),
+            gpu: Some(7.25),
+            network: Some(NetworkRates {
+                received: 1 << 20,
+                sent: 3,
+            }),
+            live: None,
+        };
+        let unmeasured = AppInfo {
+            id: "other".into(),
+            name: "Other".into(),
+            processes: 1,
+            pids: None,
+            cpu: None,
+            memory: None,
+            gpu: None,
+            network: None,
+            live: None,
+        };
+        let recorded = AppListSnapshot {
+            apps: vec![measured, unmeasured],
+        };
+        let mut live = recorded.clone();
+        live.apps[0].live = Some(LiveApp {
+            processes: vec![(5, 100)],
+            paused: false,
+        });
+        assert_eq!(round_trip(&live), recorded);
+    }
+
+    #[test]
+    fn apps_recorded_before_their_pids_still_decode() {
+        let mut encoder = Encoder::default();
+        encoder.integer(1);
+        encoder.text("org.example.App");
+        encoder.text("App");
+        encoder.integer(12);
+        encoder.option(Some(1.5), Encoder::hundredths);
+        for _ in ["memory", "gpu", "network"] {
+            encoder.flag(false);
+        }
+        let bytes = encoder.into_bytes();
+        let list = AppListSnapshot::decode(1, &mut Decoder::new(&bytes)).unwrap();
+        let app = AppInfo {
+            id: "org.example.App".into(),
+            name: "App".into(),
+            processes: 12,
+            pids: None,
+            cpu: Some(1.5),
+            memory: None,
+            gpu: None,
+            network: None,
+            live: None,
+        };
+        assert_eq!(list.apps, [app]);
+    }
+
+    fn gpu(address: &str, usage: Option<f32>) -> Gpu {
+        Gpu {
+            info: GpuInfo {
+                name: "Card".into(),
+                address: address.into(),
+                integrated: Some(false),
+            }
+            .into(),
+            readings: GpuReadings {
+                usage,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn graphics_cards_survive_a_round_trip() {
+        // All different, so that none can be swapped with another.
+        let full = Gpu {
+            pcie: Some(PcieLinks {
+                current: PcieLink {
+                    speed: 2.5,
+                    lanes: 8,
+                },
+                max: PcieLink {
+                    speed: 16.,
+                    lanes: 16,
+                },
+            }),
+            readings: GpuReadings {
+                usage: Some(1.5),
+                engines: Some(GpuEngines {
+                    render: 2.5,
+                    compute: 3.5,
+                    copy: 4.5,
+                    video: VideoUsage::Separate {
+                        decode: 5.5,
+                        encode: 6.5,
+                    },
+                }),
+                vram: Some(GpuMemory {
+                    used: 7,
+                    total: 1 << 34,
+                }),
+                vram_kind: Some(VramKind::Gddr6),
+                shared: Some(GpuMemory { used: 9, total: 10 }),
+                clocks: GpuClocks {
+                    core_mhz: Some(11.),
+                    core_limit_mhz: Some(12.),
+                    memory_mhz: Some(13.),
+                },
+                temperature_celsius: None,
+            },
+            ..gpu("a", None)
+        };
+        let mut combined = full.clone();
+        combined.readings.engines.as_mut().unwrap().video = VideoUsage::Combined(14.5);
+        let asleep = Gpu {
+            asleep: true,
+            ..Default::default()
+        };
+        let snapshot = GpuSnapshot {
+            gpus: vec![full, combined, asleep],
+            history_end: 0,
+        };
+        assert_eq!(round_trip(&snapshot), snapshot);
+        assert_eq!(round_trip(&GpuSnapshot::default()), GpuSnapshot::default());
+    }
+
+    #[test]
+    fn every_kind_of_memory_survives() {
+        for kind in VramKind::ALL {
+            let mut gpu = gpu("a", None);
+            gpu.readings.vram_kind = Some(kind);
+            let snapshot = GpuSnapshot {
+                gpus: vec![gpu],
+                history_end: 0,
+            };
+            assert_eq!(round_trip(&snapshot), snapshot);
+        }
+    }
+
+    #[test]
+    fn graphics_cards_recorded_before_the_kind_of_memory_still_decode() {
+        let snapshot = GpuSnapshot {
+            gpus: vec![gpu("a", Some(50.))],
+            history_end: 0,
+        };
+        let mut encoder = Encoder::default();
+        snapshot.encode(&mut encoder);
+        // The only difference is the kind at the end, which here is a single byte: there is none.
+        let bytes = encoder.into_bytes();
+        let old = &bytes[..bytes.len() - 1];
+        assert_eq!(
+            GpuSnapshot::decode(1, &mut Decoder::new(old)),
+            Some(snapshot)
+        );
+    }
+
+    #[test]
+    fn each_graphics_card_gets_its_own_chart_back() {
+        let at = |seconds: u64| Timestamp(seconds * 1000);
+        let snapshot = |gpus| GpuSnapshot {
+            gpus,
+            history_end: 0,
+        };
+        let restored = GpuSnapshot::restore(vec![
+            (at(0), snapshot(vec![gpu("a", Some(10.))])),
+            // Another card appears, before the first one.
+            (
+                at(1),
+                snapshot(vec![gpu("0", Some(50.)), gpu("a", Some(20.))]),
+            ),
+            // Not recording for a while.
+            (at(30), snapshot(vec![gpu("0", None), gpu("a", Some(30.))])),
+        ])
+        .unwrap();
+        let usage = |gpu: usize| restored.gpus[gpu].history.get(GpuMetric::Usage).unwrap();
+        assert_eq!(**usage(0), [None, Some(50.), None, None]);
+        assert_eq!(**usage(1), [Some(10.), Some(20.), None, Some(30.)]);
+        assert_eq!(restored.gpus[0].history.get(GpuMetric::Copy), None);
+        assert_eq!(restored.history_end, 4);
+    }
+
+    fn disk(name: &str, busy: Option<f32>) -> Disk {
+        let traffic = DiskTraffic {
+            bytes: 0,
+            requests: 0.,
+            latency: None,
+        };
+        Disk {
+            info: DiskInfo {
+                name: name.into(),
+                ..Default::default()
+            }
+            .into(),
+            activity: busy.map(|busy| DiskActivity {
+                busy,
+                reads: traffic,
+                writes: traffic,
+                queue: 0.,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn disks_survive_a_round_trip() {
+        // All different, so that none can be swapped with another.
+        let full = Disk {
+            info: DiskInfo {
+                name: "nvme0n1".into(),
+                model: Some("Disk".into()),
+                size: 1 << 40,
+                kind: Some(DiskKind::Ssd),
+                connection: Some(DiskConnection::Nvme),
+                removable: true,
+            }
+            .into(),
+            activity: Some(DiskActivity {
+                busy: 1.5,
+                reads: DiskTraffic {
+                    bytes: 1 << 33,
+                    requests: 2.5,
+                    latency: Some(0.25),
+                },
+                writes: DiskTraffic {
+                    bytes: 3,
+                    requests: 4.5,
+                    latency: None,
+                },
+                queue: 5.5,
+            }),
+            volumes: vec![
+                Volume {
+                    mount_point: "/run/media/ñ".into(),
+                    filesystem: "ext4".into(),
+                    space: Some(VolumeSpace {
+                        used: 6,
+                        available: 7,
+                        total: 8,
+                    }),
+                },
+                Volume {
+                    mount_point: "/".into(),
+                    filesystem: "btrfs".into(),
+                    space: None,
+                },
+            ],
+            history: Lines::default(),
+        };
+        let mut disks = vec![full, disk("sda", None)];
+        for kind in DiskKind::ALL {
+            for connection in DiskConnection::ALL {
+                let mut disk = disk("sdb", None);
+                let info = DiskInfo {
+                    kind: Some(kind),
+                    connection: Some(connection),
+                    ..(*disk.info).clone()
+                };
+                disk.info = info.into();
+                disks.push(disk);
+            }
+        }
+        let snapshot = DiskSnapshot {
+            disks,
+            pressure: Some(Pressure {
+                some: 9.5,
+                full: 10.5,
+            }),
+            history_end: 0,
+        };
+        assert_eq!(round_trip(&snapshot), snapshot);
+        let empty = DiskSnapshot::default();
+        assert_eq!(round_trip(&empty), empty);
+    }
+
+    #[test]
+    fn each_disk_gets_its_own_chart_back() {
+        let at = |seconds: u64| Timestamp(seconds * 1000);
+        let snapshot = |disks| DiskSnapshot {
+            disks,
+            ..Default::default()
+        };
+        let mut replaced = disk("sda", Some(90.));
+        replaced.info = DiskInfo {
+            size: 1,
+            ..(*replaced.info).clone()
+        }
+        .into();
+        let restored = DiskSnapshot::restore(vec![
+            (at(0), snapshot(vec![replaced])),
+            (at(1), snapshot(vec![disk("sda", Some(10.))])),
+            // Not recording for a while.
+            (
+                at(30),
+                snapshot(vec![disk("nvme0n1", None), disk("sda", Some(20.))]),
+            ),
+        ])
+        .unwrap();
+        let busy = |disk: usize| restored.disks[disk].history.get(DiskMetric::Busy);
+        assert_eq!(busy(0), None, "never measured");
+        assert_eq!(**busy(1).unwrap(), [None, Some(10.), None, Some(20.)]);
+        assert_eq!(restored.history_end, 4);
+    }
+
+    #[test]
+    fn solid_state_disks_survive_a_round_trip() {
+        // All different, so that none can be swapped with another. The temperatures are exact in
+        // hundredths of a kelvin.
+        let link = |speed, lanes| PcieLink { speed, lanes };
+        let full = Ssd {
+            info: SsdInfo {
+                name: "nvme0n1".into(),
+                firmware: Some("1.0".into()),
+                temperature_limit_celsius: None,
+            }
+            .into(),
+            temperature_celsius: None,
+            temperatures: Temperatures::default(),
+            pcie: Some(PcieLinks {
+                current: link(8., 2),
+                max: link(16., 4),
+            }),
+            health: Some(SsdHealth {
+                updated: Some(Timestamp(1 << 40)),
+                warnings: SsdWarning::ALL.into(),
+                wear: Some(105.),
+                spare: Some(99.),
+                read: Some(1 << 47),
+                written: Some(1),
+                hours_on: Some(2),
+                power_cycles: Some(3),
+                unsafe_shutdowns: Some(4),
+                media_errors: Some(5),
+            }),
+        };
+        let unknown = Ssd {
+            health: Some(SsdHealth::default()),
+            ..Default::default()
+        };
+        let snapshot = SsdSnapshot {
+            ssds: vec![full, unknown, Ssd::default()],
+        };
+        assert_eq!(round_trip(&snapshot), snapshot);
+
+        let mut warm = Ssd {
+            temperature_celsius: Some(28.),
+            ..Default::default()
+        };
+        Arc::make_mut(&mut warm.info).temperature_limit_celsius = Some(84.);
+        let restored = round_trip(&SsdSnapshot { ssds: vec![warm] }).ssds.remove(0);
+        assert!((restored.temperature_celsius.unwrap() - 28.).abs() < 0.01);
+        assert!((restored.info.temperature_limit_celsius.unwrap() - 84.).abs() < 0.01);
+    }
+
+    /// Records `snapshots`, so many seconds after the start, and restores the last one.
+    fn recorded<T: Recordable>(snapshots: Vec<(u64, T)>) -> T {
+        let record = |(seconds, snapshot): (u64, T)| {
+            let mut encoder = Encoder::default();
+            snapshot.encode(&mut encoder);
+            let bytes = encoder.into_bytes();
+            let decoded = T::decode(T::VERSION, &mut Decoder::new(&bytes)).unwrap();
+            (Timestamp(seconds * 1000), decoded)
+        };
+        T::restore(snapshots.into_iter().map(record).collect()).unwrap()
+    }
+
+    fn rounded(temperatures: &Temperatures) -> Vec<Option<f32>> {
+        let samples = temperatures.samples.iter();
+        samples.map(|sample| sample.map(f32::round)).collect()
+    }
+
+    #[test]
+    fn the_temperatures_get_their_charts_back() {
+        let warm_cpu = |celsius| {
+            let mut cpu = cpu(Some(1.));
+            cpu.sensors.temperature_celsius = celsius;
+            cpu
+        };
+        // With a pause in the recording at the end, and nothing measured before it.
+        let restored = recorded(vec![
+            (0, warm_cpu(Some(40.))),
+            (1, warm_cpu(Some(41.))),
+            (2, warm_cpu(None)),
+            (30, warm_cpu(Some(50.))),
+        ]);
+        let expected = [Some(40.), Some(41.), None, None, Some(50.)];
+        assert_eq!(rounded(&restored.temperatures), expected);
+        assert_eq!(restored.temperatures.end, 5);
+
+        let warm_gpus = |a, b| {
+            let gpus = [("a", a), ("b", b)].map(|(address, celsius)| {
+                let mut gpu = gpu(address, None);
+                gpu.readings.temperature_celsius = celsius;
+                gpu
+            });
+            GpuSnapshot {
+                gpus: gpus.into(),
+                history_end: 0,
+            }
+        };
+        let restored = recorded(vec![
+            (0, warm_gpus(Some(60.), None)),
+            (1, warm_gpus(Some(61.), None)),
+        ]);
+        let [a, b] = &restored.gpus[..] else {
+            panic!("two cards")
+        };
+        assert_eq!(rounded(&a.temperatures), [Some(60.), Some(61.)]);
+        assert!(!b.temperatures.is_known());
+
+        let warm_ssd = |celsius| {
+            let mut ssd = Ssd {
+                temperature_celsius: Some(celsius),
+                ..Default::default()
+            };
+            Arc::make_mut(&mut ssd.info).temperature_limit_celsius = Some(84.);
+            SsdSnapshot { ssds: vec![ssd] }
+        };
+        let restored = recorded(vec![
+            (0, warm_ssd(30.)),
+            (5, warm_ssd(31.)),
+            (30, warm_ssd(35.)),
+        ]);
+        let expected = [Some(30.), Some(31.), None, Some(35.)];
+        assert_eq!(rounded(&restored.ssds[0].temperatures), expected);
+    }
+
+    #[test]
+    fn the_system_survives_a_round_trip() {
+        // All different, so that none can be swapped with another.
+        let full = SystemSnapshot {
+            info: SystemInfo {
+                host_name: Some("host".into()),
+                os: Some("Linux 1".into()),
+                kernel: Some("7.3".into()),
+                architecture: Some("x86_64".into()),
+                desktop: Some("GNOME".into()),
+                session: Some("Wayland".into()),
+                chassis: Some(Chassis::Laptop),
+                model: Some("Model".into()),
+                board: Some("Board".into()),
+                firmware: FirmwareInfo {
+                    vendor: Some("Vendor".into()),
+                    version: Some("1.G0".into()),
+                    date: Some("2023-10-16".into()),
+                    uefi: true,
+                    secure_boot: Some(false),
+                },
+            }
+            .into(),
+            uptime: Some(191_078),
+            load: Some(LoadAverage {
+                one: 5.25,
+                five: 3.5,
+                fifteen: 0.,
+            }),
+            displays: vec![
+                Display {
+                    connector: "HDMI-A-1".into(),
+                    name: Some("Screen".into()),
+                    resolution: Some((1920, 1080)),
+                    diagonal_inches: Some(27.25),
+                },
+                Display::default(),
+            ],
+            batteries: BatteryState::ALL
+                .map(|state| Battery {
+                    name: "BAT0".into(),
+                    charge: Some(80.),
+                    state: Some(state),
+                    health: Some(91.5),
+                    cycles: Some(312),
+                })
+                .into(),
+        };
+        assert_eq!(round_trip(&full), full);
+        let empty = SystemSnapshot::default();
+        assert_eq!(round_trip(&empty), empty);
+        for chassis in Chassis::ALL {
+            let mut snapshot = empty.clone();
+            Arc::make_mut(&mut snapshot.info).chassis = Some(chassis);
+            assert_eq!(round_trip(&snapshot), snapshot);
+        }
+    }
+
+    #[test]
+    fn the_network_survives_a_round_trip() {
+        let adapter = |kind| NetworkAdapter {
+            info: NetworkAdapterInfo {
+                name: "enp34s0".into(),
+                model: Some("Card".into()),
+                kind,
+            }
+            .into(),
+            connected: true,
+            link_mbps: Some(1000),
+            addresses: vec!["192.168.1.2".parse().unwrap(), "fd7a::1".parse().unwrap()],
+            rates: Some(NetworkRates {
+                received: 1,
+                sent: 1 << 30,
+            }),
+            total: Some(NetworkTotal {
+                received: 1 << 40,
+                sent: 2,
+            }),
+            chart: TrafficChart::default(),
+        };
+        let mut adapters: Vec<_> = AdapterKind::ALL.into_iter().map(adapter).collect();
+        adapters.push(NetworkAdapter::default());
+        let share = |space| NetworkShare {
+            source: "nas:/media".into(),
+            volume: Volume {
+                mount_point: "/mnt/ñ".into(),
+                filesystem: "nfs4".into(),
+                space,
+            },
+        };
+        let space = VolumeSpace {
+            used: 1,
+            available: 2,
+            total: 3,
+        };
+        let snapshot = NetworkSnapshot {
+            adapters,
+            shares: vec![share(Some(space)), share(None)],
+            history_end: 0,
+        };
+        assert_eq!(round_trip(&snapshot), snapshot);
+        let empty = NetworkSnapshot::default();
+        assert_eq!(round_trip(&empty), empty);
+    }
+
+    #[test]
+    fn the_chart_of_an_adapter_is_rebuilt() {
+        let busy = |received: Option<u64>| {
+            let mut adapter = NetworkAdapter {
+                rates: received.map(|received| NetworkRates { received, sent: 0 }),
+                ..Default::default()
+            };
+            Arc::make_mut(&mut adapter.info).name = "eth0".into();
+            NetworkSnapshot {
+                adapters: vec![adapter],
+                ..Default::default()
+            }
+        };
+        let restored = recorded(vec![
+            (0, busy(None)),
+            (1, busy(Some(1 << 20))),
+            (2, busy(Some(1 << 19))),
+            (30, busy(Some(0))),
+        ]);
+        let chart = &restored.adapters[0].chart;
+        assert_eq!(chart.top, 1 << 20);
+        let received = chart.lines.get(NetworkMetric::Received).unwrap();
+        assert_eq!(**received, [None, Some(100.), Some(50.), None, Some(0.)]);
+    }
+
+    #[test]
+    fn the_traffic_history_survives_a_round_trip_without_what_to_do_now() {
+        let period = |start, traffic| TrafficPeriod {
+            start: Timestamp(start),
+            traffic,
+        };
+        let used = |received| {
+            Some(NetworkTotal {
+                received,
+                sent: 1 << 40,
+            })
+        };
+        let mut snapshot = TrafficHistorySnapshot {
+            keeper: None,
+            adapters: vec![
+                AdapterTraffic {
+                    name: "eth0".into(),
+                    since: Some(Timestamp(1)),
+                    hours: vec![period(1, used(1)), period(2, None)],
+                    days: vec![period(3, used(2))],
+                    months: vec![period(4, used(3))],
+                },
+                AdapterTraffic::default(),
+            ],
+        };
+        assert_eq!(round_trip(&snapshot), snapshot);
+        for status in KeeperStatus::ALL {
+            snapshot.keeper = Some(TrafficKeeper {
+                name: "vnStat".into(),
+                status,
+                updated: Some(Timestamp(5)),
+                setup: Vec::new(),
+            });
+            assert_eq!(round_trip(&snapshot), snapshot);
+        }
+        let expected = snapshot.clone();
+        snapshot.keeper.as_mut().unwrap().setup = vec!["install it".into()];
+        assert_eq!(round_trip(&snapshot), expected);
+    }
+
+    #[test]
+    fn docker_survives_a_round_trip_without_the_means_to_act_on_it() {
+        let container = |state| ContainerInfo {
+            id: "3c8ca5693ebd".into(),
+            name: "db".into(),
+            image: "postgres:17-alpine".into(),
+            image_id: "742f40ea20b9".into(),
+            state,
+            status: "Up 2 days (healthy)".into(),
+            cpu: Some(150.5),
+            memory: Some(1 << 33),
+            live: None,
+        };
+        let image = |tags: &[&str]| ImageInfo {
+            id: "742f40ea20b9".into(),
+            tags: tags.iter().map(|tag| (*tag).into()).collect(),
+            size: 423_992_938,
+            live: None,
+        };
+        let stopped = ContainerInfo {
+            cpu: None,
+            memory: None,
+            ..container(ContainerState::Exited)
+        };
+        let recorded = DockerSnapshot {
+            status: DockerStatus::Running,
+            containers: Some(vec![container(ContainerState::Running), stopped]),
+            images: Some(vec![
+                image(&["postgres:17-alpine", "db:latest"]),
+                image(&[]),
+            ]),
+        };
+        let mut live = recorded.clone();
+        live.containers.as_mut().unwrap()[0].live = Some(LiveContainer { id: "all".into() });
+        live.images.as_mut().unwrap()[0].live = Some(LiveImage {
+            reference: "postgres:17-alpine".into(),
+        });
+        assert_eq!(round_trip(&live), recorded);
+
+        for state in [
+            ContainerState::Created,
+            ContainerState::Running,
+            ContainerState::Paused,
+            ContainerState::Restarting,
+            ContainerState::Exited,
+            ContainerState::Removing,
+            ContainerState::Dead,
+            ContainerState::Other,
+        ] {
+            let snapshot = DockerSnapshot {
+                containers: Some(vec![container(state)]),
+                ..recorded.clone()
+            };
+            assert_eq!(round_trip(&snapshot), snapshot);
+        }
+        for status in [
+            DockerStatus::NotInstalled,
+            DockerStatus::NotRunning,
+            DockerStatus::Denied,
+            DockerStatus::Unreachable,
+            DockerStatus::Running,
+        ] {
+            let snapshot = DockerSnapshot {
+                status,
+                containers: None,
+                images: None,
+            };
+            assert_eq!(round_trip(&snapshot), snapshot);
+        }
+    }
+
+    #[test]
+    fn load_failures_survive_a_round_trip() {
+        let causes = [
+            FailureCause::Missing,
+            FailureCause::Denied,
+            FailureCause::Malformed,
+            FailureCause::Unsupported,
+            FailureCause::Other("No such device".into()),
+        ];
+        let failure = |cause| Failure {
+            what: "Speed".into(),
+            source: "/sys/speed".into(),
+            cause,
+        };
+        let snapshot = LoadFailureSnapshot {
+            collectors: vec![
+                CollectorFailures {
+                    collector: "cpu".into(),
+                    failures: Vec::new(),
+                },
+                CollectorFailures {
+                    collector: "memory".into(),
+                    failures: causes.map(failure).into(),
+                },
+            ],
+        };
+        assert_eq!(round_trip(&snapshot), snapshot);
+    }
+
+    #[test]
+    fn negative_temperatures_survive() {
+        let mut snapshot = cpu(None);
+        snapshot.sensors.temperature_celsius = Some(-10.);
+        let restored = round_trip(&snapshot).sensors.temperature_celsius.unwrap();
+        assert!((restored + 10.).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_cpu_chart_is_rebuilt_from_earlier_records() {
+        let at = |seconds: u64| Timestamp(seconds * 1000);
+        let restored = CpuSnapshot::restore(vec![
+            (at(0), cpu(Some(10.))),
+            (at(1), cpu(Some(20.))),
+            // Not recording for a while.
+            (at(30), cpu(Some(30.))),
+        ])
+        .unwrap();
+        assert_eq!(restored.usage.unwrap().total, 30.);
+        assert_eq!(*restored.history, [Some(10.), Some(20.), None, Some(30.)]);
+        assert_eq!(restored.core_history[0].id, 1);
+        assert_eq!(restored.core_history[0].samples.len(), 4);
+    }
+
+    #[test]
+    fn memory_recorded_before_the_details_still_decodes() {
+        let mut encoder = Encoder::default();
+        for bytes in [1000, 400, 300, 200, 100] {
+            encoder.integer(bytes);
+        }
+        let bytes = encoder.into_bytes();
+        let memory = MemorySnapshot::decode(1, &mut Decoder::new(&bytes)).unwrap();
+        assert_eq!((memory.used(), memory.swap_used()), (600, 100));
+        assert_eq!(memory.details, None);
+    }
+
+    #[test]
+    fn memory_recorded_before_the_hardware_still_decodes() {
+        let mut encoder = Encoder::default();
+        for value in [1000, 400, 300, 200, 100, 1].into_iter().chain(1..=14) {
+            encoder.integer(value);
+        }
+        let bytes = encoder.into_bytes();
+        let memory = MemorySnapshot::decode(2, &mut Decoder::new(&bytes)).unwrap();
+        let details = memory.details.unwrap();
+        assert_eq!((details.free, details.dirty), (1, 14));
+        assert_eq!(*memory.info, MemoryInfo::default());
+        assert_eq!((memory.pressure, memory.rates), (None, None));
+    }
+
+    #[test]
+    fn the_memory_chart_is_rebuilt_from_earlier_records() {
+        let at = |seconds: u64| Timestamp(seconds * 1000);
+        let used = |used: u64| MemorySnapshot {
+            total: 100,
+            available: 100 - used,
+            ..Default::default()
+        };
+        let restored = MemorySnapshot::restore(vec![
+            (at(0), used(10)),
+            (at(1), used(20)),
+            // Not recording for a while.
+            (at(30), used(30)),
+        ])
+        .unwrap();
+        assert_eq!(restored.used(), 30);
+        let ram = restored.history.get(MemoryMetric::Ram).unwrap();
+        assert_eq!(**ram, [Some(10.), Some(20.), None, Some(30.)]);
+        assert_eq!(restored.history_end, 4);
+    }
+}
