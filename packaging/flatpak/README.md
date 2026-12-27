@@ -38,5 +38,5 @@ The [rules](https://docs.flathub.org/docs/for-app-authors/requirements) that mat
 - **What was made with AI has to be disclosed**, with which parts and about how much. That includes the
   code, the logos in `crates/design/assets/hardware`, the metainfo file and these documents.
 - The repository has to be public, with a tag for the release. The links to the screenshots in the
-  metainfo file are of the tag `v0.1.0`.
+  metainfo file are of the tag `v0.1.1`.
 - New apps are usually refused until they have some history and users.

@@ -43,27 +43,32 @@
   <url type="vcs-browser">https://github.com/softwarewhatever/whatever-monitor</url>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.0/docs/screenshots/cpu.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.1/docs/screenshots/cpu.png</image>
       <caption>The processor, with its temperature and every core</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.0/docs/screenshots/past.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.1/docs/screenshots/past.png</image>
       <caption>Back at a moment when the processor was busy</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.0/docs/screenshots/split.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.1/docs/screenshots/split.png</image>
       <caption>Two pages next to each other</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.0/docs/screenshots/board.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.1/docs/screenshots/board.png</image>
       <caption>A board with the charts that you choose</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.0/docs/screenshots/system.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.1/docs/screenshots/system.png</image>
       <caption>The whole computer at a glance</caption>
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.1.1" date="2026-12-27">
+      <description>
+        <p>Adds packages to download: deb, rpm, AppImage and Flatpak.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-27">
       <description>
         <p>The first release.</p>
