@@ -105,6 +105,57 @@ fn a_gauge_opens_its_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn hardware_cards_open_their_detail_tabs(cx: &mut TestAppContext) {
+    use crate::config::{CpuTab, GpuTab, MemoryTab};
+
+    let (hub, _engine, wakes) = cx.update(fake_app);
+    show_page(cx);
+    let (_root, cx) = cx.add_window_view(RootView::new);
+    deliver(&hub, &wakes, cx);
+    cx.simulate_resize(size(px(1200.), px(2400.)));
+    cx.run_until_parked();
+
+    click("hardware-Processor", cx);
+    assert_eq!(
+        cx.update(|_, cx| cx.global::<AppConfig>().layout.pages().collect::<Vec<_>>()),
+        [Page::Cpu]
+    );
+    assert_eq!(
+        cx.update(|_, cx| cx.global::<AppConfig>().cpu.tab),
+        CpuTab::Hardware
+    );
+    assert!(cx.debug_bounds("cpu-hardware").is_some());
+
+    show_page(cx);
+    cx.run_until_parked();
+    click("hardware-Memory", cx);
+    assert_eq!(
+        cx.update(|_, cx| cx.global::<AppConfig>().memory.tab),
+        MemoryTab::Hardware
+    );
+    assert!(cx.debug_bounds("memory-hardware").is_some());
+
+    show_page(cx);
+    cx.run_until_parked();
+    click("hardware-Graphics-1", cx);
+    assert_eq!(
+        cx.update(|_, cx| cx.global::<AppConfig>().gpu.tab),
+        GpuTab::Hardware
+    );
+    assert_eq!(cx.update(|_, cx| cx.global::<AppConfig>().gpu.selected), 1);
+    assert!(cx.debug_bounds("gpu-hardware").is_some());
+
+    show_page(cx);
+    cx.run_until_parked();
+    click("hardware-Motherboard", cx);
+    assert_eq!(
+        cx.update(|_, cx| cx.global::<AppConfig>().system.tab),
+        SystemTab::Motherboard
+    );
+    assert!(cx.debug_bounds("motherboard-hardware").is_some());
+}
+
+#[gpui::test]
 fn an_animation_frame_rebuilds_only_its_own_section(cx: &mut TestAppContext) {
     let (hub, _engine, wakes) = cx.update(fake_app);
     show_page(cx);
@@ -117,6 +168,33 @@ fn an_animation_frame_rebuilds_only_its_own_section(cx: &mut TestAppContext) {
     usage.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert_eq!(take_renders(), [("Usage", 1)].into());
+}
+
+#[gpui::test]
+fn motherboard_tab_overflows_to_scroll_in_a_short_window(cx: &mut TestAppContext) {
+    let (hub, _engine, wakes) = cx.update(fake_app);
+    cx.update(|cx| {
+        AppConfig::update(cx, |app| {
+            app.layout.show_alone(Page::System);
+            app.system.tab = SystemTab::Motherboard;
+        });
+    });
+    let (_root, cx) = cx.add_window_view(RootView::new);
+    // The Motherboard tab subscribes to 4 topics: system, cpu, memory, gpus.
+    for _ in 0..4 {
+        cx.update(|_, cx| hub.deliver_next(&wakes, cx));
+    }
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(800.), px(400.)));
+    cx.run_until_parked();
+    let page = cx.debug_bounds("system-page").unwrap();
+    let content = cx.debug_bounds("motherboard-hardware").unwrap();
+    assert!(
+        content.size.height > page.size.height,
+        "expected motherboard content ({:?}) to exceed viewport ({:?})",
+        content.size.height,
+        page.size.height
+    );
 }
 
 #[test]

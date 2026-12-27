@@ -18,6 +18,10 @@ that time.
 - Recordings stay on your computer, in `~/.local/state/whatever-monitor/history`. The **Record**
   button turns them off.
 
+<p align="center">
+  <img src="docs/screenshots/past.png" width="720" alt="The CPU page as it was at 14:16:39, when all cores were busy, with the button to go back to live">
+</p>
+
 ## What it shows
 
 | Page | |
@@ -40,7 +44,7 @@ stopped. Not while you look at the past, of course.
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/split.png" alt="Memory and GPU side by side, in a light theme"></td>
-    <td width="50%"><img src="docs/screenshots/board.png" alt="The Expressiveness page, with charts that combine CPU, memory, GPU, temperatures and disk"></td>
+    <td width="50%"><img src="docs/screenshots/board.png" alt="The Expressiveness page, with charts of CPU, memory and GPU, and one that combines them"></td>
   </tr>
   <tr>
     <td align="center">Two pages side by side: right-click one in the sidebar</td>
@@ -71,6 +75,27 @@ packaging/build.sh appimage   # only one: deb, rpm or appimage
 Each has the agents for x86_64 and ARM servers too, so the app can install them from there.
 
 They run on systems with glibc 2.35 or newer, such as Ubuntu 22.04, and need a Vulkan driver.
+
+A Flatpak has a script of its own, which [its notes](packaging/flatpak/README.md) explain:
+
+```sh
+packaging/flatpak/build.sh --install
+```
+
+To sign what was built, with the key of the author in `Cargo.toml` (it needs `rpmsign`, which Fedora
+has in `rpm-sign` and Debian in `rpm`):
+
+```sh
+packaging/sign.sh
+```
+
+It signs the `.rpm` itself, and writes `SHA256SUMS`, its signature and the public key next to the
+packages. To check a download, with all of them in one folder:
+
+```sh
+gpg --import whatever-monitor.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS
+```
 
 ## Run from source
 
@@ -112,3 +137,11 @@ cargo fmt --all
 cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
+
+## License
+
+Copyright © 2026 Whatever Software Lab <software.whatever@gmail.com>
+
+Whatever Monitor is free software under the [GNU GPL, version 3 or later](LICENSE). You may use,
+change and share it. If you distribute it, or a program built on it, that program must be under the
+same license, with its source, and keep the credit in [NOTICE](NOTICE).

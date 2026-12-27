@@ -1,0 +1,56 @@
+# Builds the Flatpak from this folder of sources, for testing it and for downloads outside Flathub.
+# Run it with packaging/flatpak/build.sh, which prepares what it needs in target/flatpak.
+#
+# NOT FOR FLATHUB: this file was made with AI, which Flathub does not accept in a manifest. The one
+# for Flathub has to be written by a person. See packaging/flatpak/README.md.
+id: io.github.softwarewhatever.whatever-monitor
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: whatever-monitor
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # The sandbox hides the processes, apps and control groups of the machine. This lets the app run its
+  # agent outside, and also ssh, with the user's own keys and settings.
+  - --talk-name=org.freedesktop.Flatpak
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/whatever-monitor/cargo-home
+    CARGO_NET_OFFLINE: 'true'
+    CARGO_PROFILE_RELEASE_LTO: thin
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
+    CARGO_PROFILE_RELEASE_STRIP: symbols
+modules:
+  - name: whatever-monitor
+    buildsystem: simple
+    build-commands:
+      - packaging/flatpak/build-inside.sh
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target
+      - type: dir
+        path: ../../target/flatpak/vendor
+        dest: vendor
+      - type: file
+        path: ../../target/flatpak/cargo-config.toml
+        dest: .cargo
+        dest-filename: config.toml
+      # The static agents need these, which the SDK does not have. Their version has to be that of the
+      # Rust in the SDK.
+      - type: archive
+        url: https://static.rust-lang.org/dist/rust-std-1.100.1-x86_64-unknown-linux-musl.tar.xz
+        sha256: 077a34ee391534782ff4b33e7d47f9517f694b92ae7c60e2a8526cce043da8ad
+        dest: rust-std/x86_64-unknown-linux-musl
+      - type: archive
+        url: https://static.rust-lang.org/dist/rust-std-1.100.1-aarch64-unknown-linux-musl.tar.xz
+        sha256: af15016b12ee0e63c54c6142c4dd141a6cdbd98cba2ccecbc1e1ab22eadc7353
+        dest: rust-std/aarch64-unknown-linux-musl

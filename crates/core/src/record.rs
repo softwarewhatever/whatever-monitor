@@ -48,6 +48,15 @@ pub trait Recordable: Sized + Send + Sync + 'static {
     /// Returns `None` for unknown versions and malformed data.
     fn decode(version: u16, input: &mut Decoder) -> Option<Self>;
 
+    /// Writes what is never recorded because it only serves to act on the machine now. It is for who
+    /// may do so from another process, such as the app in a sandbox.
+    fn encode_live(&self, _: &mut Encoder) {}
+
+    /// Puts back what [`Recordable::encode_live`] wrote. Returns `None` for malformed data.
+    fn decode_live(&mut self, _: &mut Decoder) -> Option<()> {
+        Some(())
+    }
+
     /// Rebuilds the snapshot as it was at the last of `records`, which are in order and cover
     /// [`Recordable::LOOKBACK`].
     fn restore(mut records: Vec<(Timestamp, Self)>) -> Option<Self> {

@@ -649,6 +649,10 @@ mod tests {
             true
         }
 
+        fn control(&self, _: monitor_core::Control) -> Result<(), monitor_core::ControlFailure> {
+            unreachable!("it is read-only")
+        }
+
         fn has_topic(&self, topic: TypeId) -> bool {
             topic == TypeId::of::<A>()
         }

@@ -9,6 +9,7 @@ use monitor_design::{
 
 use super::{
     chart::{MetricChart, PageChart, Plotted},
+    hardware_detail,
     memory_apps::MemoryApps,
     page::{Heading, adaptive, detail_tiles, reading, toggle, toggles},
 };
@@ -20,7 +21,8 @@ use crate::{
     selection::Selection,
 };
 
-/// Has a tab about the memory as a whole, and one about what uses it.
+/// Has a tab about the memory as a whole, one about what uses it, and one with per-slot hardware
+/// details.
 ///
 /// The first lays out the chart, the bars, the breakdown and the details. The chart and the bars
 /// animate on their own schedules, so each is a cached view.
@@ -35,12 +37,13 @@ pub struct MemoryPage {
 }
 
 impl MemoryTab {
-    const ALL: [Self; 2] = [Self::Overview, Self::Apps];
+    const ALL: [Self; 3] = [Self::Overview, Self::Apps, Self::Hardware];
 
     fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
             Self::Apps => "By app",
+            Self::Hardware => "Hardware",
         }
     }
 }
@@ -108,6 +111,17 @@ impl MemoryPage {
             MemoryTab::Apps => {
                 let apps = self.apps.get_or_insert_with(|| cx.new(MemoryApps::new));
                 page.child(div().flex_1().min_h_0().child(apps.clone()))
+                    .into_any_element()
+            }
+            MemoryTab::Hardware => {
+                self.apps = None;
+                page.id("memory")
+                    .overflow_y_scroll()
+                    .child(hardware_detail::memory_hardware(
+                        snapshot.as_deref(),
+                        size.width,
+                        cx,
+                    ))
                     .into_any_element()
             }
         }
@@ -475,5 +489,20 @@ mod tests {
         assert!(cx.debug_bounds("memory-breakdown").is_some());
         assert!(cx.debug_bounds("memory-details").is_some());
         assert!(cx.update(|_, cx| cx.global::<AppConfig>().memory.advanced));
+    }
+
+    #[gpui::test]
+    fn the_hardware_tab_shows_slots(cx: &mut TestAppContext) {
+        let (hub, _engine, wakes) = cx.update(fake_app);
+        cx.update(|cx| AppConfig::update(cx, |app| app.layout.show_alone(Page::Memory)));
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.update(|_, cx| hub.deliver_next(&wakes, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("memory-hardware").is_none());
+        cx.update(|_, cx| AppConfig::update(cx, |app| app.memory.tab = MemoryTab::Hardware));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("memory-hardware").is_some());
+        assert!(cx.debug_bounds("memory-slot-0").is_some());
+        assert!(cx.debug_bounds("memory-slot-1").is_some());
     }
 }

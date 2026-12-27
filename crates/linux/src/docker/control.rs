@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use monitor_core::FailureCause;
+use monitor_core::{ControlFailure, FailureCause};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -10,7 +10,6 @@ use super::{
     api::{Api, ApiError},
     locate::{Docker, Locator},
 };
-use crate::process_control::ControlFailure;
 
 /// A container may take a while to stop: by default Docker gives it ten seconds, and it can ask for
 /// more.
@@ -50,11 +49,7 @@ pub fn run_image(reference: &str) -> Result<(), ControlFailure> {
 }
 
 fn one(result: Result<(), FailureCause>) -> Result<(), ControlFailure> {
-    result.map_err(|cause| ControlFailure {
-        failed: 1,
-        total: 1,
-        cause,
-    })
+    result.map_err(ControlFailure::of_one)
 }
 
 fn connect() -> Result<Api, FailureCause> {

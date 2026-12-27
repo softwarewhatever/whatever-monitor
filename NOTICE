@@ -1,0 +1,28 @@
+Whatever Monitor
+Copyright (C) 2026 Whatever Software Lab <software.whatever@gmail.com>
+https://github.com/softwarewhatever/whatever-monitor
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. See the LICENSE file.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+Additional term, under section 7(b) of the GNU General Public License version 3
+-------------------------------------------------------------------------------
+
+You must preserve this attribution in the material that you convey, and in the Appropriate Legal
+Notices displayed by works containing it:
+
+    Based on Whatever Monitor by Whatever Software Lab <software.whatever@gmail.com>
+    https://github.com/softwarewhatever/whatever-monitor
+
+What this license does not cover
+--------------------------------
+
+The libraries and the font that the program includes keep their own licenses. The packages have them
+in third-party-licenses.txt.
+
+The names and logos of hardware brands, in crates/design/assets/hardware/brand-*.svg, are trademarks
+of their owners, and only identify the hardware. They do not imply any endorsement.

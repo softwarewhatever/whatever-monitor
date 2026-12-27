@@ -34,6 +34,8 @@ pub(super) struct AmdGpu {
     core_levels: Attribute,
     memory_levels: Attribute,
     temperature: Attribute,
+    power_average: Attribute,
+    power_input: Attribute,
 }
 
 impl AmdGpu {
@@ -55,6 +57,8 @@ impl AmdGpu {
             core_levels: open("pp_dpm_sclk"),
             memory_levels: open("pp_dpm_mclk"),
             temperature: sensor("temp1_input"),
+            power_average: sensor("power1_average"),
+            power_input: sensor("power1_input"),
         }
     }
 
@@ -96,6 +100,11 @@ impl Adapter for AmdGpu {
     }
 
     fn read(&self, loads: Option<&EngineLoads>, failures: &mut FailureLog) -> GpuReadings {
+        let power = self
+            .power_average
+            .number()
+            .or_else(|_| self.power_input.number())
+            .map(|microwatts| microwatts as f32 / 1_000_000.);
         GpuReadings {
             usage: self
                 .busy
@@ -111,6 +120,7 @@ impl Adapter for AmdGpu {
                 self.temperature.thousandths(),
                 failures,
             ),
+            power_watts: self.power_input.load("Power", power, failures),
         }
     }
 }
@@ -239,6 +249,7 @@ mod tests {
                 ("hwmon/hwmon1/in1_label", "vddnb"),
                 ("hwmon/hwmon1/freq1_input", "413000000"),
                 ("hwmon/hwmon1/temp1_input", "26000"),
+                ("hwmon/hwmon1/power1_input", "47000000"),
                 ("ip_discovery/die/0/UVD/0/major", "2"),
             ],
         );
@@ -272,6 +283,7 @@ mod tests {
                 memory_mhz: Some(1600.),
             },
             temperature_celsius: Some(26.),
+            power_watts: Some(47.),
         };
         let mut failures = FailureLog::default();
         assert_eq!(gpu.read(Some(&loads), &mut failures), expected);
@@ -318,6 +330,7 @@ mod tests {
                 "Core clock limit",
                 "Memory clock",
                 "Temperature",
+                "Power",
             ]
         );
     }

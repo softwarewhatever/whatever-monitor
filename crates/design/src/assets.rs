@@ -26,7 +26,30 @@ pub(crate) const MINIMIZE: &str = "design/window-minimize.svg";
 pub(crate) const MAXIMIZE: &str = "design/window-maximize.svg";
 pub(crate) const RESTORE: &str = "design/window-restore.svg";
 
-const ICONS: [(&str, &[u8]); 15] = [
+/// Hardware illustrations and brand logo tiles rendered in full color via `img(...)`.
+pub const RAM_DIMM_IMAGE: &str = "design/hardware/ram-dimm.svg";
+pub const RAM_SODIMM_IMAGE: &str = "design/hardware/ram-sodimm.svg";
+pub const RAM_EMPTY_IMAGE: &str = "design/hardware/ram-empty.svg";
+pub const CPU_IMAGE: &str = "design/hardware/cpu-chip.svg";
+pub const GPU_IMAGE: &str = "design/hardware/gpu-card.svg";
+pub const MOTHERBOARD_IMAGE: &str = "design/hardware/motherboard.svg";
+pub const BRAND_AMD_LOGO: &str = "design/hardware/brand-amd.svg";
+pub const BRAND_INTEL_LOGO: &str = "design/hardware/brand-intel.svg";
+pub const BRAND_NVIDIA_LOGO: &str = "design/hardware/brand-nvidia.svg";
+pub const BRAND_ARM_LOGO: &str = "design/hardware/brand-arm.svg";
+pub const BRAND_APPLE_LOGO: &str = "design/hardware/brand-apple.svg";
+pub const BRAND_QUALCOMM_LOGO: &str = "design/hardware/brand-qualcomm.svg";
+pub const BRAND_MSI_LOGO: &str = "design/hardware/brand-msi.svg";
+pub const BRAND_ASUS_LOGO: &str = "design/hardware/brand-asus.svg";
+pub const BRAND_GIGABYTE_LOGO: &str = "design/hardware/brand-gigabyte.svg";
+pub const BRAND_ASROCK_LOGO: &str = "design/hardware/brand-asrock.svg";
+pub const BRAND_DELL_LOGO: &str = "design/hardware/brand-dell.svg";
+pub const BRAND_LENOVO_LOGO: &str = "design/hardware/brand-lenovo.svg";
+pub const BRAND_HP_LOGO: &str = "design/hardware/brand-hp.svg";
+pub const BRAND_FRAMEWORK_LOGO: &str = "design/hardware/brand-framework.svg";
+pub const BRAND_SUPERMICRO_LOGO: &str = "design/hardware/brand-supermicro.svg";
+
+const ICONS: [(&str, &[u8]); 36] = [
     (NETWORK_ICON, include_bytes!("../assets/icons/network.svg")),
     (BATTERY_ICON, include_bytes!("../assets/icons/battery.svg")),
     (LAPTOP_ICON, include_bytes!("../assets/icons/laptop.svg")),
@@ -50,6 +73,84 @@ const ICONS: [(&str, &[u8]); 15] = [
     (
         RESTORE,
         include_bytes!("../assets/icons/window-restore.svg"),
+    ),
+    (
+        RAM_DIMM_IMAGE,
+        include_bytes!("../assets/hardware/ram-dimm.svg"),
+    ),
+    (
+        RAM_SODIMM_IMAGE,
+        include_bytes!("../assets/hardware/ram-sodimm.svg"),
+    ),
+    (
+        RAM_EMPTY_IMAGE,
+        include_bytes!("../assets/hardware/ram-empty.svg"),
+    ),
+    (CPU_IMAGE, include_bytes!("../assets/hardware/cpu-chip.svg")),
+    (GPU_IMAGE, include_bytes!("../assets/hardware/gpu-card.svg")),
+    (
+        MOTHERBOARD_IMAGE,
+        include_bytes!("../assets/hardware/motherboard.svg"),
+    ),
+    (
+        BRAND_AMD_LOGO,
+        include_bytes!("../assets/hardware/brand-amd.svg"),
+    ),
+    (
+        BRAND_INTEL_LOGO,
+        include_bytes!("../assets/hardware/brand-intel.svg"),
+    ),
+    (
+        BRAND_NVIDIA_LOGO,
+        include_bytes!("../assets/hardware/brand-nvidia.svg"),
+    ),
+    (
+        BRAND_ARM_LOGO,
+        include_bytes!("../assets/hardware/brand-arm.svg"),
+    ),
+    (
+        BRAND_APPLE_LOGO,
+        include_bytes!("../assets/hardware/brand-apple.svg"),
+    ),
+    (
+        BRAND_QUALCOMM_LOGO,
+        include_bytes!("../assets/hardware/brand-qualcomm.svg"),
+    ),
+    (
+        BRAND_MSI_LOGO,
+        include_bytes!("../assets/hardware/brand-msi.svg"),
+    ),
+    (
+        BRAND_ASUS_LOGO,
+        include_bytes!("../assets/hardware/brand-asus.svg"),
+    ),
+    (
+        BRAND_GIGABYTE_LOGO,
+        include_bytes!("../assets/hardware/brand-gigabyte.svg"),
+    ),
+    (
+        BRAND_ASROCK_LOGO,
+        include_bytes!("../assets/hardware/brand-asrock.svg"),
+    ),
+    (
+        BRAND_DELL_LOGO,
+        include_bytes!("../assets/hardware/brand-dell.svg"),
+    ),
+    (
+        BRAND_LENOVO_LOGO,
+        include_bytes!("../assets/hardware/brand-lenovo.svg"),
+    ),
+    (
+        BRAND_HP_LOGO,
+        include_bytes!("../assets/hardware/brand-hp.svg"),
+    ),
+    (
+        BRAND_FRAMEWORK_LOGO,
+        include_bytes!("../assets/hardware/brand-framework.svg"),
+    ),
+    (
+        BRAND_SUPERMICRO_LOGO,
+        include_bytes!("../assets/hardware/brand-supermicro.svg"),
     ),
 ];
 
@@ -78,5 +179,56 @@ impl AssetSource for Assets {
         let own = ICONS.iter().filter(|(name, _)| name.starts_with(path));
         found.extend(own.map(|(name, _)| SharedString::from(*name)));
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui::SvgRenderer;
+
+    use super::*;
+
+    #[test]
+    fn every_hardware_and_brand_svg_loads_and_parses() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let assets = [
+            RAM_DIMM_IMAGE,
+            RAM_SODIMM_IMAGE,
+            RAM_EMPTY_IMAGE,
+            CPU_IMAGE,
+            GPU_IMAGE,
+            MOTHERBOARD_IMAGE,
+            BRAND_AMD_LOGO,
+            BRAND_INTEL_LOGO,
+            BRAND_NVIDIA_LOGO,
+            BRAND_ARM_LOGO,
+            BRAND_APPLE_LOGO,
+            BRAND_QUALCOMM_LOGO,
+            BRAND_MSI_LOGO,
+            BRAND_ASUS_LOGO,
+            BRAND_GIGABYTE_LOGO,
+            BRAND_ASROCK_LOGO,
+            BRAND_DELL_LOGO,
+            BRAND_LENOVO_LOGO,
+            BRAND_HP_LOGO,
+            BRAND_FRAMEWORK_LOGO,
+            BRAND_SUPERMICRO_LOGO,
+        ];
+        for path in assets {
+            let bytes = Assets
+                .load(path)
+                .expect("asset lookup succeeds")
+                .unwrap_or_else(|| panic!("missing asset {path}"));
+            let text = std::str::from_utf8(&bytes).unwrap_or_else(|_| panic!("utf8 {path}"));
+            assert!(
+                !text.contains("<text"),
+                "{path} must use pure vector paths, never <text>"
+            );
+            renderer
+                .parse_svg(&bytes)
+                .unwrap_or_else(|err| panic!("failed to parse {path}: {err}"));
+        }
     }
 }

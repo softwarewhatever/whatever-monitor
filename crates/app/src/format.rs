@@ -334,6 +334,7 @@ mod tests {
             model: Some("Chip".into()),
             cores: 8,
             threads: 16,
+            ..Default::default()
         };
         let mut sensors = CpuSensors {
             // 3.7 GHz on average.
@@ -400,10 +401,12 @@ mod tests {
                 precharge: 18,
                 active: 38,
             }),
+            ..Default::default()
         };
         let mut info = MemoryInfo {
             slots: Some(4),
             modules: vec![module.clone(), module],
+            ..Default::default()
         };
         assert_eq!(
             memory_info(&info).unwrap(),

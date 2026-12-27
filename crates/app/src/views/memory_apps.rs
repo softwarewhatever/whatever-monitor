@@ -854,7 +854,7 @@ mod tests {
         assert_eq!(hub.subscriber_count::<ProcessListSnapshot>(), 0);
 
         let tabs = cx.debug_bounds("memory-tabs").unwrap();
-        let by_app = gpui::point(tabs.right() - px(20.), tabs.center().y);
+        let by_app = tabs.center();
         cx.simulate_click(by_app, gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(

@@ -247,6 +247,7 @@ pub enum TimeSpan {
 /// What the page about the whole computer shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemConfig {
+    pub tab: SystemTab,
     /// Shows its name, what runs on it, and for how long it has been on.
     pub overview: bool,
     /// Shows a gauge for each main part.
@@ -260,9 +261,17 @@ pub struct SystemConfig {
     pub virtual_adapters: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SystemTab {
+    Overview,
+    Motherboard,
+}
+
 /// What the CPU page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CpuConfig {
+    pub tab: CpuTab,
     pub chart: ChartConfig,
     pub mode: CpuChartMode,
     /// Shows a chart of its temperature.
@@ -271,6 +280,13 @@ pub struct CpuConfig {
     pub core_bars: bool,
     /// Says which cores are in deep sleep, in place of their clock.
     pub sleep: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CpuTab {
+    Overview,
+    Hardware,
 }
 
 /// What the memory page shows.
@@ -292,6 +308,8 @@ pub enum MemoryTab {
     Overview,
     /// Which apps and processes use it.
     Apps,
+    /// Detailed hardware information by slot.
+    Hardware,
 }
 
 /// How the list of what uses the memory is shown.
@@ -331,6 +349,7 @@ impl Column for MemoryAppColumn {
 /// What the GPU page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuConfig {
+    pub tab: GpuTab,
     /// Which graphics card, counting from zero.
     pub selected: usize,
     pub chart: ChartConfig,
@@ -342,6 +361,13 @@ pub struct GpuConfig {
     pub engines: bool,
     /// Shows its connection and what it is.
     pub details: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GpuTab {
+    Overview,
+    Hardware,
 }
 
 /// What the disks page shows.
@@ -630,6 +656,7 @@ impl Default for AppConfig {
             layout: Layout::default(),
             board: Board::default(),
             system: SystemConfig {
+                tab: SystemTab::Overview,
                 overview: true,
                 usage: true,
                 hardware: true,
@@ -638,6 +665,7 @@ impl Default for AppConfig {
                 virtual_adapters: false,
             },
             cpu: CpuConfig {
+                tab: CpuTab::Overview,
                 chart: ChartConfig::default(),
                 mode: CpuChartMode::Overall,
                 temperature: true,
@@ -657,6 +685,7 @@ impl Default for AppConfig {
                 },
             },
             gpu: GpuConfig {
+                tab: GpuTab::Overview,
                 selected: 0,
                 chart: ChartConfig::default(),
                 metrics: Selection::only(GpuMetric::Usage),

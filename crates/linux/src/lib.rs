@@ -3,6 +3,7 @@
 
 mod app;
 mod company;
+mod control;
 mod cpu;
 mod disk;
 mod docker;
@@ -12,6 +13,7 @@ mod memory;
 mod memory_activity;
 mod memory_hardware;
 mod network;
+mod pci_ids;
 mod pcie;
 mod pressure;
 mod process;
@@ -24,15 +26,15 @@ mod system;
 mod traffic_history;
 mod wallpaper;
 
-pub use app::{AppCollector, control_app};
+pub use app::AppCollector;
+pub use control::Controller;
 pub use cpu::CpuCollector;
 pub use disk::DiskCollector;
-pub use docker::{DockerCollector, resume_container, run_image, start_container, stop_containers};
+pub use docker::DockerCollector;
 pub use gpu::GpuCollector;
 pub use memory::MemoryCollector;
 pub use network::NetworkCollector;
 pub use process::ProcessCollector;
-pub use process_control::{ControlFailure, ProcessAction, Reach, control_process};
 pub use ssd::SsdCollector;
 pub use system::SystemCollector;
 pub use traffic_history::TrafficHistoryCollector;

@@ -1,12 +1,15 @@
-use gpui::{App, Context, IntoElement, Pixels, Render, SharedString, Size, Window, prelude::*, px};
+use gpui::{
+    App, Context, IntoElement, Pixels, Render, SharedString, Size, Window, div, prelude::*, px,
+};
 use monitor_core::{
     Battery, BatteryState, CpuInfo, CpuSnapshot, Display, Gpu, GpuSnapshot, MemoryInfo,
     MemorySnapshot, SystemInfo, SystemSnapshot,
 };
-use monitor_design::{BATTERY_ICON, BOARD_ICON, Emblem, EmblemState, ShapeName};
+use monitor_design::{BATTERY_ICON, BOARD_ICON, Emblem, EmblemState, Icon, ShapeName, Theme};
 
 use super::{DESCRIBED_HEIGHT, Section, Tiles, body, described, nothing};
 use crate::{
+    config::{AppConfig, CpuTab, GpuTab, MemoryTab, SystemTab},
     format,
     hub::{Hub, TopicSubscription},
     layout::Page,
@@ -21,6 +24,41 @@ pub struct Hardware {
     gpus: TopicSubscription<GpuSnapshot>,
 }
 
+/// Where clicking a hardware card pushes the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    CpuHardware,
+    MemoryHardware,
+    GpuHardware(usize),
+    Motherboard,
+}
+
+impl Target {
+    fn open(self, cx: &mut App) {
+        AppConfig::update(cx, |app| match self {
+            Self::CpuHardware => {
+                app.cpu.tab = CpuTab::Hardware;
+                app.layout.show_alone(Page::Cpu);
+            }
+            Self::MemoryHardware => {
+                app.memory.tab = MemoryTab::Hardware;
+                app.layout.show_alone(Page::Memory);
+            }
+            Self::GpuHardware(index) => {
+                app.gpu.selected = index;
+                app.gpu.tab = GpuTab::Hardware;
+                app.layout.show_alone(Page::Gpu);
+            }
+            Self::Motherboard => {
+                app.system.tab = SystemTab::Motherboard;
+                if !app.layout.shows(Page::System) {
+                    app.layout.show_alone(Page::System);
+                }
+            }
+        });
+    }
+}
+
 /// One piece of hardware.
 #[derive(Debug, PartialEq)]
 struct Part {
@@ -30,6 +68,8 @@ struct Part {
     label: &'static str,
     name: SharedString,
     detail: SharedString,
+    target: Option<Target>,
+    selector: Option<SharedString>,
 }
 
 impl Section for Hardware {
@@ -60,7 +100,12 @@ impl Hardware {
         parts.extend(self.cpu.latest(cx).map(|cpu| processor(&cpu.info)));
         parts.extend(self.memory.latest(cx).map(|it| memory(&it)));
         if let Some(gpus) = self.gpus.latest(cx) {
-            parts.extend(gpus.gpus.iter().map(graphics));
+            parts.extend(
+                gpus.gpus
+                    .iter()
+                    .enumerate()
+                    .map(|(index, gpu)| graphics(index, gpu)),
+            );
         }
         if let Some(system) = self.system.latest(cx) {
             parts.extend(board(&system.info));
@@ -77,9 +122,39 @@ impl Hardware {
             return body::<Self>().child(nothing("No data", cx));
         }
         let tiles = tiles(parts.len(), size.width);
+        let hover_bg = Theme::of(cx).surface_container_highest;
+        let chevron_color = Theme::of(cx).on_surface_variant;
         let parts = parts.into_iter().enumerate().map(|(index, part)| {
             let emblem = Emblem::new(("part", index), part.icon, part.shape).measured(part.state);
-            described(emblem, part.label, part.name, part.detail, cx).px_4()
+            let row = described(emblem, part.label, part.name, part.detail, cx)
+                .px_4()
+                .when(part.target.is_some(), |row| {
+                    row.child(
+                        div().flex_none().child(
+                            Icon::new("chevron-right")
+                                .size(px(18.))
+                                .color(chevron_color),
+                        ),
+                    )
+                });
+            let selector = part.selector;
+            match part.target {
+                Some(target) => div().child(
+                    div()
+                        .id(("part-tile", index))
+                        .when_some(selector, |tile, sel| {
+                            tile.debug_selector(move || sel.to_string())
+                        })
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .hover(move |tile| tile.bg(hover_bg))
+                        .on_click(move |_, _, cx| target.open(cx))
+                        .child(row.flex_1().min_w_0()),
+                ),
+                None => row,
+            }
         });
         body::<Self>().child(tiles.grid(parts, cx))
     }
@@ -94,7 +169,14 @@ impl Render for Hardware {
 }
 
 /// One that looks like its page, where there is more about it.
-fn of_page(page: Page, label: &'static str, name: SharedString, detail: SharedString) -> Part {
+fn of_page(
+    page: Page,
+    label: &'static str,
+    name: SharedString,
+    detail: SharedString,
+    target: Target,
+    selector: SharedString,
+) -> Part {
     Part {
         icon: page.icon(),
         shape: page.shape(),
@@ -102,13 +184,22 @@ fn of_page(page: Page, label: &'static str, name: SharedString, detail: SharedSt
         label,
         name,
         detail,
+        target: Some(target),
+        selector: Some(selector),
     }
 }
 
 fn processor(info: &CpuInfo) -> Part {
     let cores = format!("{} cores, {} threads", info.cores, info.threads);
     let name = info.model.clone().unwrap_or_else(|| "Unknown model".into());
-    of_page(Page::Cpu, "Processor", name.into(), cores.into())
+    of_page(
+        Page::Cpu,
+        "Processor",
+        name.into(),
+        cores.into(),
+        Target::CpuHardware,
+        "hardware-Processor".into(),
+    )
 }
 
 fn memory(memory: &MemorySnapshot) -> Part {
@@ -121,7 +212,14 @@ fn memory(memory: &MemorySnapshot) -> Part {
         None => "Unknown size".into(),
     };
     let name = [Some(size), kind].into_iter().flatten().collect::<Vec<_>>();
-    of_page(Page::Memory, "Memory", name.join(" ").into(), modules(info))
+    of_page(
+        Page::Memory,
+        "Memory",
+        name.join(" ").into(),
+        modules(info),
+        Target::MemoryHardware,
+        "hardware-Memory".into(),
+    )
 }
 
 fn modules(info: &MemoryInfo) -> SharedString {
@@ -135,7 +233,7 @@ fn modules(info: &MemoryInfo) -> SharedString {
     ])
 }
 
-fn graphics(gpu: &Gpu) -> Part {
+fn graphics(index: usize, gpu: &Gpu) -> Part {
     let vram = gpu.readings.vram.map(|vram| {
         let size = format::bytes(vram.total);
         match gpu.readings.vram_kind {
@@ -159,6 +257,8 @@ fn graphics(gpu: &Gpu) -> Part {
         "Graphics",
         gpu.info.name.clone().into(),
         format::join([kind, vram, pcie]),
+        Target::GpuHardware(index),
+        format!("hardware-Graphics-{index}").into(),
     )
 }
 
@@ -171,6 +271,8 @@ fn board(info: &SystemInfo) -> Option<Part> {
         label: "Motherboard",
         name: info.board.clone()?.into(),
         detail: info.architecture.clone().unwrap_or_default().into(),
+        target: Some(Target::Motherboard),
+        selector: Some("hardware-Motherboard".into()),
     })
 }
 
@@ -189,6 +291,8 @@ fn firmware(info: &SystemInfo) -> Option<Part> {
         label: if firmware.uefi { "UEFI" } else { "Firmware" },
         name: name.into(),
         detail: format::join([firmware.date.clone(), secure_boot]),
+        target: Some(Target::Motherboard),
+        selector: Some("hardware-Firmware".into()),
     })
 }
 
@@ -211,6 +315,8 @@ fn display(display: &Display) -> Part {
                 .map(|inches| format!("{inches:.0} inches")),
             display.name.is_some().then(|| display.connector.clone()),
         ]),
+        target: None,
+        selector: None,
     }
 }
 
@@ -241,6 +347,8 @@ fn battery(battery: &Battery) -> Part {
             battery.health.map(|health| format!("{health:.0}% health")),
             battery.cycles.map(|cycles| format!("{cycles} cycles")),
         ]),
+        target: None,
+        selector: None,
     }
 }
 
@@ -285,6 +393,7 @@ mod tests {
                 date: Some("2023-10-16".into()),
                 uefi: true,
                 secure_boot: Some(false),
+                ..Default::default()
             },
             ..Default::default()
         };

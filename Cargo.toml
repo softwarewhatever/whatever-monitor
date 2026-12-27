@@ -6,6 +6,11 @@ default-members = ["crates/app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+# The packages take their maintainer from here.
+authors = ["Whatever Software Lab <software.whatever@gmail.com>"]
+# With an additional term, which requires credit: see NOTICE.
+license = "GPL-3.0-or-later"
+repository = "https://github.com/softwarewhatever/whatever-monitor"
 
 [workspace.dependencies]
 monitor-core = { path = "crates/core" }

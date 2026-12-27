@@ -2,6 +2,9 @@
 name = "whatever-monitor"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 async-channel.workspace = true

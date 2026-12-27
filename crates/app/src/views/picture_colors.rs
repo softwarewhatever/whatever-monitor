@@ -7,7 +7,7 @@ use gpui::{
 use monitor_design::{Button, ColorSwatches, Picture, corner};
 
 use super::appearance::{change, section};
-use crate::config::AppConfig;
+use crate::{config::AppConfig, platform};
 
 /// Takes the theme's color from the wallpaper or another picture.
 ///
@@ -38,7 +38,7 @@ impl PictureColors {
     }
 
     fn use_wallpaper(&mut self, cx: &mut Context<Self>) {
-        let wallpaper = cx.background_spawn(async { monitor_linux::wallpaper() });
+        let wallpaper = cx.background_spawn(async { platform::wallpaper() });
         self.read(
             async move {
                 let missing = "The wallpaper was not found. Choose a picture instead";

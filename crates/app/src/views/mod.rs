@@ -12,6 +12,7 @@ mod docker;
 mod docker_menu;
 mod failures;
 mod gpu;
+mod hardware_detail;
 mod memory;
 mod memory_apps;
 mod network;
@@ -101,6 +102,7 @@ pub mod testing {
             name: name.into(),
             address: address.into(),
             integrated: None,
+            ..Default::default()
         };
         let memory = Some(GpuMemory { used: 1, total: 4 });
         GpuSnapshot {
@@ -123,6 +125,7 @@ pub mod testing {
                         shared: memory,
                         clocks: GpuClocks::default(),
                         temperature_celsius: Some(30.),
+                        power_watts: None,
                     },
                     temperatures: fake_temperatures(),
                     history: [
@@ -220,6 +223,42 @@ pub mod testing {
 
     pub fn fake_memory() -> MemorySnapshot {
         MemorySnapshot {
+            info: monitor_core::MemoryInfo {
+                slots: Some(2),
+                max_capacity: Some(64 << 30),
+                modules: vec![monitor_core::MemoryModule {
+                    size: 16 << 30,
+                    kind: Some("DDR4".into()),
+                    speed: Some(3200),
+                    brand: Some("G.Skill".into()),
+                    form_factor: Some("DIMM".into()),
+                    ..Default::default()
+                }],
+                slot_details: vec![
+                    monitor_core::MemorySlot {
+                        index: 0,
+                        locator: Some("DIMM 0".into()),
+                        bank_locator: Some("P0 CHANNEL A".into()),
+                        form_factor: Some("DIMM".into()),
+                        module: Some(monitor_core::MemoryModule {
+                            size: 16 << 30,
+                            kind: Some("DDR4".into()),
+                            speed: Some(3200),
+                            brand: Some("G.Skill".into()),
+                            form_factor: Some("DIMM".into()),
+                            ..Default::default()
+                        }),
+                    },
+                    monitor_core::MemorySlot {
+                        index: 1,
+                        locator: Some("DIMM 1".into()),
+                        bank_locator: Some("P0 CHANNEL B".into()),
+                        form_factor: Some("DIMM".into()),
+                        module: None,
+                    },
+                ],
+            }
+            .into(),
             total: 16 << 30,
             available: 10 << 30,
             cached: 6 << 30,

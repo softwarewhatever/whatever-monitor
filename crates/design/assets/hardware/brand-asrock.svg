@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 80 80">
+  <rect width="80" height="80" rx="18" fill="#009944"/>
+  <!-- Bold geometric A-R monogram -->
+  <g fill="#FFFFFF">
+    <path d="M12 56 L24 24 H32 L44 56 H36.5 L34 49 H22 L19.5 56 Z M24.2 42.5 H31.8 L28 31.8 Z"/>
+    <path d="M46 24 H59 C65 24 69 27.8 69 33.4 C69 37.8 66.5 41 62.6 42.1 L69.5 56 H61.8 L55.8 43 H53 V56 H46 Z M53 30.2 V37.2 H58.3 C60.8 37.2 62.3 35.8 62.3 33.7 C62.3 31.6 60.8 30.2 58.3 30.2 Z"/>
+  </g>
+</svg>

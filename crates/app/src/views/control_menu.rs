@@ -1,17 +1,16 @@
 //! The menu to act on what a list shows, such as processes, apps or containers.
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use gpui::{
     App, Context, Div, ElementId, Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
     Pixels, Point, Render, SharedString, Stateful, Subscription, Task, Window, div, prelude::*,
 };
-use monitor_core::{FailureCause, Recordable};
+use monitor_core::{Control, ControlFailure, FailureCause, ProcessAction, Recordable};
 use monitor_design::{
     Action, ActionMenu, ActionShapes, ActionTone, PAUSE_ICON, PLAY_ICON, ShapeName, Toast,
     context_menu, font_family, presence,
 };
-use monitor_linux::{ControlFailure, ProcessAction};
 
 use super::page::pointed_row;
 use crate::{
@@ -52,8 +51,6 @@ pub trait Controlled: Clone + 'static {
     fn commands(&self, list: &Self::List) -> Vec<Command>;
 }
 
-type Work = Arc<dyn Fn() -> Result<(), ControlFailure> + Send + Sync>;
-
 /// One line of the menu.
 #[derive(Clone)]
 pub struct Command {
@@ -68,8 +65,7 @@ pub struct Command {
     pub confirms: bool,
     /// Whether there is a gap above it.
     pub starts_group: bool,
-    /// Runs on another thread.
-    pub work: Work,
+    pub control: Control,
 }
 
 /// The icon, the color and the shapes of a [`Command`].
@@ -229,9 +225,13 @@ impl<T: Controlled> ControlMenu<T> {
             return;
         }
         let Command {
-            verb, parts, work, ..
+            verb,
+            parts,
+            control,
+            ..
         } = command.clone();
-        let work = cx.background_spawn(async move { work() });
+        let backend = cx.global::<Hub>().backend();
+        let work = cx.background_spawn(async move { backend.control(control) });
         cx.spawn(async move |this, cx| {
             if let Err(failure) = work.await {
                 // Fails only if the page was closed meanwhile.

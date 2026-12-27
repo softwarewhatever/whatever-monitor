@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="128" viewBox="0 0 220 64">
+  <defs>
+    <linearGradient id="spcb" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E3A5F"/>
+      <stop offset="100%" stop-color="#112238"/>
+    </linearGradient>
+    <linearGradient id="sgold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F6D365"/>
+      <stop offset="100%" stop-color="#D4A017"/>
+    </linearGradient>
+  </defs>
+  <!-- Compact SODIMM PCB with semicircle side latches and offset key notch -->
+  <path d="M36 10 H184 A4 4 0 0 1 188 14 V26 A4 4 0 0 0 188 34 V52 A2 2 0 0 1 186 54 H100 V49 A3 3 0 0 0 94 49 V54 H34 A2 2 0 0 1 32 52 V34 A4 4 0 0 0 32 26 V14 A4 4 0 0 1 36 10 Z" fill="url(#spcb)" stroke="#3B82F6" stroke-width="1"/>
+  <!-- Label strip -->
+  <rect x="52" y="14" width="116" height="8" rx="1.5" fill="#E2E8F0" opacity="0.88"/>
+  <rect x="57" y="17" width="42" height="2" rx="1" fill="#1E3A5F" opacity="0.7"/>
+  <rect x="106" y="17" width="24" height="2" rx="1" fill="#3B82F6" opacity="0.7"/>
+  <!-- 4 DRAM IC chips -->
+  <g fill="#151921" stroke="#475569" stroke-width="0.9">
+    <rect x="44" y="26" width="26" height="17" rx="1.5"/>
+    <rect x="78" y="26" width="26" height="17" rx="1.5"/>
+    <rect x="114" y="26" width="26" height="17" rx="1.5"/>
+    <rect x="148" y="26" width="26" height="17" rx="1.5"/>
+  </g>
+  <g fill="#93C5FD" opacity="0.45">
+    <rect x="48" y="29" width="6" height="2" rx="0.5"/>
+    <rect x="82" y="29" width="6" height="2" rx="0.5"/>
+    <rect x="118" y="29" width="6" height="2" rx="0.5"/>
+    <rect x="152" y="29" width="6" height="2" rx="0.5"/>
+  </g>
+  <!-- Gold pins left -->
+  <g fill="url(#sgold)">
+    <rect x="40" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="45" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="50" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="55" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="60" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="65" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="70" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="75" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="80" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="85" y="48" width="3" height="6" rx="0.5"/>
+  </g>
+  <!-- Gold pins right -->
+  <g fill="url(#sgold)">
+    <rect x="104" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="109" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="114" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="119" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="124" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="129" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="134" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="139" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="144" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="149" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="154" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="159" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="164" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="169" y="48" width="3" height="6" rx="0.5"/>
+    <rect x="174" y="48" width="3" height="6" rx="0.5"/>
+  </g>
+</svg>

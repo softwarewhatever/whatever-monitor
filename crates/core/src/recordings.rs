@@ -5,24 +5,26 @@ use std::time::Duration;
 use crate::{
     AdapterKind, AdapterTraffic, AppInfo, AppListSnapshot, Battery, BatteryState, Chassis,
     CollectorFailures, CompressedMemory, ContainerInfo, ContainerState, CoreClock, CoreUsage,
-    CpuHistory, CpuInfo, CpuSensors, CpuSnapshot, CpuUsage, Decoder, Disk, DiskActivity,
+    CpuCache, CpuHistory, CpuInfo, CpuSensors, CpuSnapshot, CpuUsage, Decoder, Disk, DiskActivity,
     DiskConnection, DiskHistory, DiskInfo, DiskKind, DiskSnapshot, DiskTraffic, Display,
     DockerSnapshot, DockerStatus, Encoder, ExternalSourcesSnapshot, Failure, FailureCause,
     FirmwareInfo, Gpu, GpuClocks, GpuEngines, GpuHistory, GpuInfo, GpuMemory, GpuReadings,
-    GpuSnapshot, History, ImageInfo, KeeperStatus, Lines, LoadAverage, LoadFailureSnapshot,
-    MemoryDetails, MemoryHistory, MemoryInfo, MemoryModule, MemoryRates, MemorySnapshot,
-    MemoryTimings, MetricKind, NetworkAdapter, NetworkAdapterInfo, NetworkHistory, NetworkRates,
-    NetworkShare, NetworkSnapshot, NetworkTotal, PcieLink, PcieLinks, Pressure, ProcessInfo,
-    ProcessListSnapshot, ProcessState, Recordable, SOURCE_HISTORY_LEN, SourceHealth, SourceMetric,
-    SourceReading, Ssd, SsdHealth, SsdInfo, SsdSnapshot, SsdWarning, SystemInfo, SystemSnapshot,
-    TemperatureHistory, Temperatures, Timestamp, TrafficChart, TrafficHistorySnapshot,
-    TrafficKeeper, TrafficPeriod, VideoUsage, Volume, VolumeSpace, VramKind,
+    GpuSnapshot, History, ImageInfo, KeeperStatus, Lines, LiveApp, LiveContainer, LiveImage,
+    LiveProcess, LoadAverage, LoadFailureSnapshot, MemoryDetails, MemoryHistory, MemoryInfo,
+    MemoryModule, MemoryRates, MemorySlot, MemorySnapshot, MemoryTimings, MetricKind,
+    NetworkAdapter, NetworkAdapterInfo, NetworkHistory, NetworkRates, NetworkShare,
+    NetworkSnapshot, NetworkTotal, PcieLink, PcieLinks, Pressure, ProcessInfo, ProcessListSnapshot,
+    ProcessState, Recordable, SOURCE_HISTORY_LEN, SourceHealth, SourceMetric, SourceReading, Ssd,
+    SsdHealth, SsdInfo, SsdSnapshot, SsdWarning, SystemInfo, SystemSnapshot, TemperatureHistory,
+    Temperatures, Timestamp, TrafficChart, TrafficHistorySnapshot, TrafficKeeper, TrafficPeriod,
+    VideoUsage, Volume, VolumeSpace, VramKind,
 };
 
 impl Recordable for CpuSnapshot {
     const NAME: &'static str = "cpu";
     /// Version 1 had no sleep, and 0% for a core whose usage was not known yet.
-    const VERSION: u16 = 2;
+    /// Version 3 added extended CPU hardware details.
+    const VERSION: u16 = 3;
     const LOOKBACK: Duration = Duration::from_secs(CpuHistory::LEN as u64);
 
     fn encode(&self, out: &mut Encoder) {
@@ -45,16 +47,43 @@ impl Recordable for CpuSnapshot {
                 out.option(core.asleep, |out, asleep| out.integer(asleep.into()));
             });
         });
+
+        // Version 3 extended CPU info.
+        out.option(self.info.vendor.as_deref(), Encoder::text);
+        out.option(self.info.vendor_id.as_deref(), Encoder::text);
+        out.option(self.info.architecture.as_deref(), Encoder::text);
+        out.option(self.info.packages, |out, v| out.integer(v.into()));
+        out.option(self.info.family, |out, v| out.integer(v.into()));
+        out.option(self.info.model_id, |out, v| out.integer(v.into()));
+        out.option(self.info.stepping, |out, v| out.integer(v.into()));
+        out.option(self.info.microcode.as_deref(), Encoder::text);
+        out.option(self.info.min_mhz, |out, v| out.integer(v.into()));
+        out.option(self.info.base_mhz, |out, v| out.integer(v.into()));
+        out.option(self.info.max_mhz, |out, v| out.integer(v.into()));
+        out.option(self.info.scaling_driver.as_deref(), Encoder::text);
+        out.option(self.info.virtualization.as_deref(), Encoder::text);
+        out.option(self.info.address_bits, |out, (phys, virt)| {
+            out.integer(phys.into());
+            out.integer(virt.into());
+        });
+        out.list(&self.info.caches, |out, cache| {
+            out.integer(cache.level.into());
+            out.text(&cache.kind);
+            out.integer(cache.size);
+            out.integer(cache.instances.into());
+        });
+        out.list(&self.info.extensions, |out, ext| out.text(ext));
     }
 
     fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
-        if !(1..=2).contains(&version) {
+        if !(1..=3).contains(&version) {
             return None;
         }
-        let info = CpuInfo {
+        let mut info = CpuInfo {
             model: input.option(|input| input.text().map(str::to_owned))?,
             cores: input.small_integer()?,
             threads: input.small_integer()?,
+            ..Default::default()
         };
         let sensors = CpuSensors {
             clocks: input.list(|input| {
@@ -87,6 +116,34 @@ impl Recordable for CpuSnapshot {
                 })?,
             })
         })?;
+        if version >= 3 {
+            let opt_text =
+                |input: &mut Decoder| input.option(|input| input.text().map(str::to_owned));
+            info.vendor = opt_text(input)?;
+            info.vendor_id = opt_text(input)?;
+            info.architecture = opt_text(input)?;
+            info.packages = input.option(Decoder::small_integer)?;
+            info.family = input.option(Decoder::small_integer)?;
+            info.model_id = input.option(Decoder::small_integer)?;
+            info.stepping = input.option(Decoder::small_integer)?;
+            info.microcode = opt_text(input)?;
+            info.min_mhz = input.option(Decoder::small_integer)?;
+            info.base_mhz = input.option(Decoder::small_integer)?;
+            info.max_mhz = input.option(Decoder::small_integer)?;
+            info.scaling_driver = opt_text(input)?;
+            info.virtualization = opt_text(input)?;
+            info.address_bits =
+                input.option(|input| Some((input.small_integer()?, input.small_integer()?)))?;
+            info.caches = input.list(|input| {
+                Some(CpuCache {
+                    level: input.small_integer()?,
+                    kind: input.text()?.to_owned(),
+                    size: input.integer()?,
+                    instances: input.small_integer()?,
+                })
+            })?;
+            info.extensions = input.list(|input| input.text().map(str::to_owned))?;
+        }
         Some(Self {
             info: info.into(),
             sensors,
@@ -116,8 +173,9 @@ impl Recordable for CpuSnapshot {
 
 impl Recordable for MemorySnapshot {
     const NAME: &'static str = "memory";
-    /// Version 1 had only the sizes, and version 2 added the details.
-    const VERSION: u16 = 3;
+    /// Version 1 had only the sizes, version 2 added the details, version 3 added module info,
+    /// pressure, compression, and rates, and version 4 added full per-slot details.
+    const VERSION: u16 = 4;
     const LOOKBACK: Duration = Duration::from_secs(MemoryHistory::LEN as u64);
 
     fn encode(&self, out: &mut Encoder) {
@@ -165,19 +223,7 @@ impl Recordable for MemorySnapshot {
         });
 
         out.option(self.info.slots, |out, slots| out.integer(slots.into()));
-        out.list(&self.info.modules, |out, module| {
-            out.integer(module.size);
-            out.option(module.kind.as_deref(), Encoder::text);
-            out.option(module.speed, |out, speed| out.integer(speed.into()));
-            out.option(module.brand.as_deref(), Encoder::text);
-            out.option(module.part.as_deref(), Encoder::text);
-            out.option(module.timings, |out, timings| {
-                out.integer(timings.cas.into());
-                out.integer(timings.row_to_column.into());
-                out.integer(timings.precharge.into());
-                out.integer(timings.active.into());
-            });
-        });
+        out.list(&self.info.modules, encode_memory_module_v3);
         out.option(self.pressure, encode_pressure);
         out.option(self.compressed, |out, compressed| {
             out.integer(compressed.original);
@@ -188,10 +234,24 @@ impl Recordable for MemorySnapshot {
             out.integer(rates.swapped_in);
             out.integer(rates.swapped_out);
         });
+
+        // Version 4 extended memory info and per-slot details.
+        out.option(self.info.max_capacity, Encoder::integer);
+        out.list(&self.info.modules, encode_memory_module_extra);
+        out.list(&self.info.slot_details, |out, slot| {
+            out.integer(slot.index.into());
+            out.option(slot.locator.as_deref(), Encoder::text);
+            out.option(slot.bank_locator.as_deref(), Encoder::text);
+            out.option(slot.form_factor.as_deref(), Encoder::text);
+            out.option(slot.module.as_ref(), |out, module| {
+                encode_memory_module_v3(out, module);
+                encode_memory_module_extra(out, module);
+            });
+        });
     }
 
     fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
-        if !(1..=3).contains(&version) {
+        if !(1..=4).contains(&version) {
             return None;
         }
         let mut snapshot = Self {
@@ -227,27 +287,11 @@ impl Recordable for MemorySnapshot {
         if version < 3 {
             return Some(snapshot);
         }
-        let info = MemoryInfo {
+        let mut info = MemoryInfo {
             slots: input.option(Decoder::small_integer)?,
-            modules: input.list(|input| {
-                Some(MemoryModule {
-                    size: input.integer()?,
-                    kind: input.option(|input| input.text().map(str::to_owned))?,
-                    speed: input.option(Decoder::small_integer)?,
-                    brand: input.option(|input| input.text().map(str::to_owned))?,
-                    part: input.option(|input| input.text().map(str::to_owned))?,
-                    timings: input.option(|input| {
-                        Some(MemoryTimings {
-                            cas: input.small_integer()?,
-                            row_to_column: input.small_integer()?,
-                            precharge: input.small_integer()?,
-                            active: input.small_integer()?,
-                        })
-                    })?,
-                })
-            })?,
+            modules: input.list(decode_memory_module_v3)?,
+            ..Default::default()
         };
-        snapshot.info = info.into();
         snapshot.pressure = input.option(decode_pressure)?;
         snapshot.compressed = input.option(|input| {
             Some(CompressedMemory {
@@ -262,6 +306,33 @@ impl Recordable for MemorySnapshot {
                 swapped_out: input.integer()?,
             })
         })?;
+        if version >= 4 {
+            info.max_capacity = input.option(Decoder::integer)?;
+            let extras = input.list(decode_memory_module_extra)?;
+            for (module, extra) in info.modules.iter_mut().zip(extras) {
+                apply_memory_module_extra(module, extra);
+            }
+            info.slot_details = input.list(|input| {
+                let index = input.small_integer()?;
+                let locator = input.option(|input| input.text().map(str::to_owned))?;
+                let bank_locator = input.option(|input| input.text().map(str::to_owned))?;
+                let form_factor = input.option(|input| input.text().map(str::to_owned))?;
+                let module = input.option(|input| {
+                    let mut module = decode_memory_module_v3(input)?;
+                    let extra = decode_memory_module_extra(input)?;
+                    apply_memory_module_extra(&mut module, extra);
+                    Some(module)
+                })?;
+                Some(MemorySlot {
+                    index,
+                    locator,
+                    bank_locator,
+                    form_factor,
+                    module,
+                })
+            })?;
+        }
+        snapshot.info = info.into();
         Some(snapshot)
     }
 
@@ -274,10 +345,90 @@ impl Recordable for MemorySnapshot {
     }
 }
 
+fn encode_memory_module_v3(out: &mut Encoder, module: &MemoryModule) {
+    out.integer(module.size);
+    out.option(module.kind.as_deref(), Encoder::text);
+    out.option(module.speed, |out, speed| out.integer(speed.into()));
+    out.option(module.brand.as_deref(), Encoder::text);
+    out.option(module.part.as_deref(), Encoder::text);
+    out.option(module.timings, |out, timings| {
+        out.integer(timings.cas.into());
+        out.integer(timings.row_to_column.into());
+        out.integer(timings.precharge.into());
+        out.integer(timings.active.into());
+    });
+}
+
+fn decode_memory_module_v3(input: &mut Decoder) -> Option<MemoryModule> {
+    Some(MemoryModule {
+        size: input.integer()?,
+        kind: input.option(|input| input.text().map(str::to_owned))?,
+        speed: input.option(Decoder::small_integer)?,
+        brand: input.option(|input| input.text().map(str::to_owned))?,
+        part: input.option(|input| input.text().map(str::to_owned))?,
+        timings: input.option(|input| {
+            Some(MemoryTimings {
+                cas: input.small_integer()?,
+                row_to_column: input.small_integer()?,
+                precharge: input.small_integer()?,
+                active: input.small_integer()?,
+            })
+        })?,
+        ..Default::default()
+    })
+}
+
+struct MemoryModuleExtra {
+    max_speed: Option<u32>,
+    serial: Option<String>,
+    form_factor: Option<String>,
+    type_detail: Option<String>,
+    rank: Option<u32>,
+    data_width: Option<u32>,
+    total_width: Option<u32>,
+    voltage_mv: Option<u32>,
+}
+
+fn encode_memory_module_extra(out: &mut Encoder, module: &MemoryModule) {
+    out.option(module.max_speed, |out, v| out.integer(v.into()));
+    out.option(module.serial.as_deref(), Encoder::text);
+    out.option(module.form_factor.as_deref(), Encoder::text);
+    out.option(module.type_detail.as_deref(), Encoder::text);
+    out.option(module.rank, |out, v| out.integer(v.into()));
+    out.option(module.data_width, |out, v| out.integer(v.into()));
+    out.option(module.total_width, |out, v| out.integer(v.into()));
+    out.option(module.voltage_mv, |out, v| out.integer(v.into()));
+}
+
+fn decode_memory_module_extra(input: &mut Decoder) -> Option<MemoryModuleExtra> {
+    let opt_text = |input: &mut Decoder| input.option(|input| input.text().map(str::to_owned));
+    Some(MemoryModuleExtra {
+        max_speed: input.option(Decoder::small_integer)?,
+        serial: opt_text(input)?,
+        form_factor: opt_text(input)?,
+        type_detail: opt_text(input)?,
+        rank: input.option(Decoder::small_integer)?,
+        data_width: input.option(Decoder::small_integer)?,
+        total_width: input.option(Decoder::small_integer)?,
+        voltage_mv: input.option(Decoder::small_integer)?,
+    })
+}
+
+fn apply_memory_module_extra(module: &mut MemoryModule, extra: MemoryModuleExtra) {
+    module.max_speed = extra.max_speed;
+    module.serial = extra.serial;
+    module.form_factor = extra.form_factor;
+    module.type_detail = extra.type_detail;
+    module.rank = extra.rank;
+    module.data_width = extra.data_width;
+    module.total_width = extra.total_width;
+    module.voltage_mv = extra.voltage_mv;
+}
+
 impl Recordable for GpuSnapshot {
     const NAME: &'static str = "gpu";
-    /// Version 2 added the kind of memory.
-    const VERSION: u16 = 2;
+    /// Version 2 added the kind of memory, version 3 added extended GPU details and power draw.
+    const VERSION: u16 = 3;
     const LOOKBACK: Duration = Duration::from_secs(GpuHistory::LEN as u64);
 
     fn encode(&self, out: &mut Encoder) {
@@ -297,6 +448,7 @@ impl Recordable for GpuSnapshot {
                 shared,
                 clocks,
                 temperature_celsius,
+                power_watts,
             } = gpu.readings;
             out.option(usage, Encoder::hundredths);
             out.option(engines, |out, engines| {
@@ -326,11 +478,24 @@ impl Recordable for GpuSnapshot {
             out.option(clocks.memory_mhz, Encoder::hundredths);
             out.option(temperature_celsius, Encoder::celsius);
             out.option(vram_kind.map(VramKind::label), Encoder::text);
+
+            // Version 3 extended GPU info and power draw.
+            out.option(gpu.info.brand.as_deref(), Encoder::text);
+            out.option(gpu.info.driver.as_deref(), Encoder::text);
+            out.option(gpu.info.vendor_id, |out, v| out.integer(v.into()));
+            out.option(gpu.info.device_id, |out, v| out.integer(v.into()));
+            out.option(gpu.info.subsystem_vendor_id, |out, v| out.integer(v.into()));
+            out.option(gpu.info.subsystem_device_id, |out, v| out.integer(v.into()));
+            out.option(gpu.info.subsystem_vendor.as_deref(), Encoder::text);
+            out.option(gpu.info.revision, |out, v| out.integer(v.into()));
+            out.option(gpu.info.vbios.as_deref(), Encoder::text);
+            out.option(gpu.info.boot_vga, Encoder::flag);
+            out.option(power_watts, Encoder::hundredths);
         });
     }
 
     fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
-        if !(1..=2).contains(&version) {
+        if !(1..=3).contains(&version) {
             return None;
         }
         let memory = |input: &mut Decoder| {
@@ -340,46 +505,66 @@ impl Recordable for GpuSnapshot {
             })
         };
         let gpus = input.list(|input| {
-            let info = GpuInfo {
+            let mut info = GpuInfo {
                 name: input.text()?.to_owned(),
                 address: input.text()?.to_owned(),
                 integrated: input.option(Decoder::flag)?,
+                ..Default::default()
             };
+            let asleep = input.flag()?;
+            let pcie = input.option(decode_links)?;
+            let mut readings = GpuReadings {
+                usage: input.option(Decoder::hundredths)?,
+                engines: input.option(|input| {
+                    Some(GpuEngines {
+                        render: input.hundredths()?,
+                        compute: input.hundredths()?,
+                        copy: input.hundredths()?,
+                        video: match input.integer()? {
+                            0 => VideoUsage::Separate {
+                                decode: input.hundredths()?,
+                                encode: input.hundredths()?,
+                            },
+                            1 => VideoUsage::Combined(input.hundredths()?),
+                            _ => return None,
+                        },
+                    })
+                })?,
+                vram: input.option(memory)?,
+                shared: input.option(memory)?,
+                clocks: GpuClocks {
+                    core_mhz: input.option(Decoder::hundredths)?,
+                    core_limit_mhz: input.option(Decoder::hundredths)?,
+                    memory_mhz: input.option(Decoder::hundredths)?,
+                },
+                temperature_celsius: input.option(Decoder::celsius)?,
+                vram_kind: if version == 1 {
+                    None
+                } else {
+                    input.option(|input| VramKind::from_label(input.text()?))?
+                },
+                power_watts: None,
+            };
+            if version >= 3 {
+                let opt_text =
+                    |input: &mut Decoder| input.option(|input| input.text().map(str::to_owned));
+                info.brand = opt_text(input)?;
+                info.driver = opt_text(input)?;
+                info.vendor_id = input.option(Decoder::small_integer)?;
+                info.device_id = input.option(Decoder::small_integer)?;
+                info.subsystem_vendor_id = input.option(Decoder::small_integer)?;
+                info.subsystem_device_id = input.option(Decoder::small_integer)?;
+                info.subsystem_vendor = opt_text(input)?;
+                info.revision = input.option(Decoder::small_integer)?;
+                info.vbios = opt_text(input)?;
+                info.boot_vga = input.option(Decoder::flag)?;
+                readings.power_watts = input.option(Decoder::hundredths)?;
+            }
             Some(Gpu {
                 info: info.into(),
-                asleep: input.flag()?,
-                pcie: input.option(decode_links)?,
-                readings: GpuReadings {
-                    usage: input.option(Decoder::hundredths)?,
-                    engines: input.option(|input| {
-                        Some(GpuEngines {
-                            render: input.hundredths()?,
-                            compute: input.hundredths()?,
-                            copy: input.hundredths()?,
-                            video: match input.integer()? {
-                                0 => VideoUsage::Separate {
-                                    decode: input.hundredths()?,
-                                    encode: input.hundredths()?,
-                                },
-                                1 => VideoUsage::Combined(input.hundredths()?),
-                                _ => return None,
-                            },
-                        })
-                    })?,
-                    vram: input.option(memory)?,
-                    shared: input.option(memory)?,
-                    clocks: GpuClocks {
-                        core_mhz: input.option(Decoder::hundredths)?,
-                        core_limit_mhz: input.option(Decoder::hundredths)?,
-                        memory_mhz: input.option(Decoder::hundredths)?,
-                    },
-                    temperature_celsius: input.option(Decoder::celsius)?,
-                    vram_kind: if version == 1 {
-                        None
-                    } else {
-                        input.option(|input| VramKind::from_label(input.text()?))?
-                    },
-                },
+                asleep,
+                pcie,
+                readings,
                 history: Lines::default(),
                 temperatures: Temperatures::default(),
             })
@@ -682,6 +867,31 @@ impl Recordable for AppListSnapshot {
         })?;
         Some(Self { apps })
     }
+
+    fn encode_live(&self, out: &mut Encoder) {
+        for app in &self.apps {
+            out.option(app.live.as_ref(), |out, live| {
+                out.list(&live.processes, |out, (pid, start_time)| {
+                    out.integer((*pid).into());
+                    out.integer(*start_time);
+                });
+                out.flag(live.paused);
+            });
+        }
+    }
+
+    fn decode_live(&mut self, input: &mut Decoder) -> Option<()> {
+        for app in &mut self.apps {
+            app.live = input.option(|input| {
+                Some(LiveApp {
+                    processes: input
+                        .list(|input| Some((input.small_integer()?, input.integer()?)))?,
+                    paused: input.flag()?,
+                })
+            })?;
+        }
+        Some(())
+    }
 }
 
 impl Recordable for ProcessListSnapshot {
@@ -729,11 +939,29 @@ impl Recordable for ProcessListSnapshot {
         })?;
         Some(Self { processes })
     }
+
+    fn encode_live(&self, out: &mut Encoder) {
+        for process in &self.processes {
+            out.option(process.live, |out, live| out.integer(live.start_time));
+        }
+    }
+
+    fn decode_live(&mut self, input: &mut Decoder) -> Option<()> {
+        for process in &mut self.processes {
+            process.live = input.option(|input| {
+                Some(LiveProcess {
+                    start_time: input.integer()?,
+                })
+            })?;
+        }
+        Some(())
+    }
 }
 
 impl Recordable for SystemSnapshot {
     const NAME: &'static str = "system";
-    const VERSION: u16 = 1;
+    /// Version 2 added extended motherboard, system, chassis, and firmware release details.
+    const VERSION: u16 = 2;
     /// It changes slowly.
     const RECORD_EVERY: Duration = Duration::from_secs(10);
 
@@ -749,11 +977,23 @@ impl Recordable for SystemSnapshot {
             chassis,
             model,
             board,
+            board_vendor,
+            board_model,
+            board_version,
+            sys_vendor,
+            product_name,
+            product_version,
+            product_family,
+            chassis_vendor,
+            chassis_version,
+            chipset,
+            pci_devices_count,
             firmware,
         } = &*self.info;
         let FirmwareInfo {
             vendor,
             version,
+            release,
             date,
             uefi,
             secure_boot,
@@ -799,63 +1039,101 @@ impl Recordable for SystemSnapshot {
             out.option(battery.health, Encoder::hundredths);
             out.option(battery.cycles, |out, cycles| out.integer(cycles.into()));
         });
+
+        // Version 2 extended motherboard & system details.
+        for text in [
+            board_vendor,
+            board_model,
+            board_version,
+            sys_vendor,
+            product_name,
+            product_version,
+            product_family,
+            chassis_vendor,
+            chassis_version,
+            chipset,
+            release,
+        ] {
+            out.option(text.as_deref(), Encoder::text);
+        }
+        out.option(*pci_devices_count, |out, count| out.integer(count.into()));
     }
 
     fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
-        if version != 1 {
+        if !(1..=2).contains(&version) {
             return None;
         }
-        let mut text = || input.option(|input| input.text().map(str::to_owned));
+        let opt_text = |input: &mut Decoder| input.option(|input| input.text().map(str::to_owned));
         // In the same order as they were written.
         let mut info = SystemInfo {
-            host_name: text()?,
-            os: text()?,
-            kernel: text()?,
-            architecture: text()?,
-            desktop: text()?,
-            session: text()?,
-            model: text()?,
-            board: text()?,
+            host_name: opt_text(input)?,
+            os: opt_text(input)?,
+            kernel: opt_text(input)?,
+            architecture: opt_text(input)?,
+            desktop: opt_text(input)?,
+            session: opt_text(input)?,
+            model: opt_text(input)?,
+            board: opt_text(input)?,
             chassis: None,
             firmware: FirmwareInfo {
-                vendor: text()?,
-                version: text()?,
-                date: text()?,
+                vendor: opt_text(input)?,
+                version: opt_text(input)?,
+                date: opt_text(input)?,
                 uefi: false,
                 secure_boot: None,
+                ..Default::default()
             },
+            ..Default::default()
         };
         info.chassis = input.option(|input| Chassis::from_label(input.text()?))?;
         info.firmware.uefi = input.flag()?;
         info.firmware.secure_boot = input.option(Decoder::flag)?;
+        let uptime = input.option(Decoder::integer)?;
+        let load = input.option(|input| {
+            Some(LoadAverage {
+                one: input.hundredths()?,
+                five: input.hundredths()?,
+                fifteen: input.hundredths()?,
+            })
+        })?;
+        let displays = input.list(|input| {
+            Some(Display {
+                connector: input.text()?.to_owned(),
+                name: input.option(|input| input.text().map(str::to_owned))?,
+                resolution: input
+                    .option(|input| Some((input.small_integer()?, input.small_integer()?)))?,
+                diagonal_inches: input.option(Decoder::hundredths)?,
+            })
+        })?;
+        let batteries = input.list(|input| {
+            Some(Battery {
+                name: input.text()?.to_owned(),
+                charge: input.option(Decoder::hundredths)?,
+                state: input.option(|input| BatteryState::from_label(input.text()?))?,
+                health: input.option(Decoder::hundredths)?,
+                cycles: input.option(Decoder::small_integer)?,
+            })
+        })?;
+        if version >= 2 {
+            info.board_vendor = opt_text(input)?;
+            info.board_model = opt_text(input)?;
+            info.board_version = opt_text(input)?;
+            info.sys_vendor = opt_text(input)?;
+            info.product_name = opt_text(input)?;
+            info.product_version = opt_text(input)?;
+            info.product_family = opt_text(input)?;
+            info.chassis_vendor = opt_text(input)?;
+            info.chassis_version = opt_text(input)?;
+            info.chipset = opt_text(input)?;
+            info.firmware.release = opt_text(input)?;
+            info.pci_devices_count = input.option(Decoder::small_integer)?;
+        }
         Some(Self {
             info: info.into(),
-            uptime: input.option(Decoder::integer)?,
-            load: input.option(|input| {
-                Some(LoadAverage {
-                    one: input.hundredths()?,
-                    five: input.hundredths()?,
-                    fifteen: input.hundredths()?,
-                })
-            })?,
-            displays: input.list(|input| {
-                Some(Display {
-                    connector: input.text()?.to_owned(),
-                    name: input.option(|input| input.text().map(str::to_owned))?,
-                    resolution: input
-                        .option(|input| Some((input.small_integer()?, input.small_integer()?)))?,
-                    diagonal_inches: input.option(Decoder::hundredths)?,
-                })
-            })?,
-            batteries: input.list(|input| {
-                Some(Battery {
-                    name: input.text()?.to_owned(),
-                    charge: input.option(Decoder::hundredths)?,
-                    state: input.option(|input| BatteryState::from_label(input.text()?))?,
-                    health: input.option(Decoder::hundredths)?,
-                    cycles: input.option(Decoder::small_integer)?,
-                })
-            })?,
+            uptime,
+            load,
+            displays,
+            batteries,
         })
     }
 }
@@ -1147,6 +1425,33 @@ impl Recordable for DockerSnapshot {
             images: input.option(|input| input.list(image))?,
         })
     }
+
+    fn encode_live(&self, out: &mut Encoder) {
+        for container in self.containers.iter().flatten() {
+            out.option(container.live.as_ref(), |out, live| out.text(&live.id));
+        }
+        for image in self.images.iter().flatten() {
+            out.option(image.live.as_ref(), |out, live| out.text(&live.reference));
+        }
+    }
+
+    fn decode_live(&mut self, input: &mut Decoder) -> Option<()> {
+        for container in self.containers.iter_mut().flatten() {
+            container.live = input.option(|input| {
+                Some(LiveContainer {
+                    id: input.text()?.into(),
+                })
+            })?;
+        }
+        for image in self.images.iter_mut().flatten() {
+            image.live = input.option(|input| {
+                Some(LiveImage {
+                    reference: input.text()?.into(),
+                })
+            })?;
+        }
+        Some(())
+    }
 }
 
 impl Recordable for LoadFailureSnapshot {
@@ -1419,12 +1724,50 @@ mod tests {
         T::decode(T::VERSION, &mut Decoder::new(&bytes)).unwrap()
     }
 
+    /// As it reaches who may act on the machine.
+    fn live_round_trip<T: Recordable>(snapshot: &T) -> T {
+        let mut encoder = Encoder::default();
+        snapshot.encode(&mut encoder);
+        let recorded = encoder.into_bytes();
+        let mut encoder = Encoder::default();
+        snapshot.encode_live(&mut encoder);
+        let live = encoder.into_bytes();
+        let mut decoded = T::decode(T::VERSION, &mut Decoder::new(&recorded)).unwrap();
+        for end in 0..live.len() {
+            let cut = decoded.decode_live(&mut Decoder::new(&live[..end]));
+            assert!(cut.is_none(), "accepted live data cut at {end}");
+        }
+        decoded.decode_live(&mut Decoder::new(&live)).unwrap();
+        decoded
+    }
+
     fn cpu(total: Option<f32>) -> CpuSnapshot {
         CpuSnapshot {
             info: CpuInfo {
                 model: Some("Chip".into()),
                 cores: 1,
                 threads: 2,
+                vendor: Some("AMD".into()),
+                vendor_id: Some("AuthenticAMD".into()),
+                architecture: Some("x86_64".into()),
+                packages: Some(1),
+                family: Some(25),
+                model_id: Some(80),
+                stepping: Some(0),
+                microcode: Some("0xa500012".into()),
+                min_mhz: Some(422),
+                base_mhz: Some(3800),
+                max_mhz: Some(4673),
+                scaling_driver: Some("amd-pstate-epp".into()),
+                virtualization: Some("AMD-V (SVM)".into()),
+                address_bits: Some((48, 48)),
+                caches: vec![CpuCache {
+                    level: 3,
+                    kind: "Unified".into(),
+                    size: 16 << 20,
+                    instances: 1,
+                }],
+                extensions: vec!["AVX2".into(), "AES-NI".into()],
             }
             .into(),
             sensors: CpuSensors {
@@ -1480,6 +1823,13 @@ mod tests {
         });
         let old = old.into_bytes();
         let mut expected = cpu(Some(12.25));
+        expected.info = CpuInfo {
+            model: Some("Chip".into()),
+            cores: 1,
+            threads: 2,
+            ..Default::default()
+        }
+        .into();
         expected.usage.as_mut().unwrap().cores = vec![CoreUsage {
             id: 1,
             usage: Some(99.5),
@@ -1521,13 +1871,22 @@ mod tests {
             }),
             info: MemoryInfo {
                 slots: Some(4),
+                max_capacity: Some(128 << 30),
                 modules: vec![
                     MemoryModule {
                         size: 1 << 34,
                         kind: Some("DDR4".into()),
                         speed: Some(3200),
+                        max_speed: Some(3600),
                         brand: Some("Brand".into()),
                         part: Some("Part".into()),
+                        serial: Some("1234ABCD".into()),
+                        form_factor: Some("DIMM".into()),
+                        type_detail: Some("Synchronous Unbuffered".into()),
+                        rank: Some(2),
+                        data_width: Some(64),
+                        total_width: Some(72),
+                        voltage_mv: Some(1350),
                         timings: Some(MemoryTimings {
                             cas: 16,
                             row_to_column: 18,
@@ -1537,11 +1896,43 @@ mod tests {
                     },
                     MemoryModule {
                         size: 1,
-                        kind: None,
-                        speed: None,
-                        brand: None,
-                        part: None,
-                        timings: None,
+                        ..Default::default()
+                    },
+                ],
+                slot_details: vec![
+                    MemorySlot {
+                        index: 0,
+                        locator: Some("DIMM 0".into()),
+                        bank_locator: Some("P0 CHANNEL A".into()),
+                        form_factor: Some("DIMM".into()),
+                        module: Some(MemoryModule {
+                            size: 1 << 34,
+                            kind: Some("DDR4".into()),
+                            speed: Some(3200),
+                            max_speed: Some(3600),
+                            brand: Some("Brand".into()),
+                            part: Some("Part".into()),
+                            serial: Some("1234ABCD".into()),
+                            form_factor: Some("DIMM".into()),
+                            type_detail: Some("Synchronous Unbuffered".into()),
+                            rank: Some(2),
+                            data_width: Some(64),
+                            total_width: Some(72),
+                            voltage_mv: Some(1350),
+                            timings: Some(MemoryTimings {
+                                cas: 16,
+                                row_to_column: 18,
+                                precharge: 19,
+                                active: 38,
+                            }),
+                        }),
+                    },
+                    MemorySlot {
+                        index: 1,
+                        locator: Some("DIMM 1".into()),
+                        bank_locator: Some("P0 CHANNEL B".into()),
+                        form_factor: Some("DIMM".into()),
+                        module: None,
                     },
                 ],
             }
@@ -1588,6 +1979,7 @@ mod tests {
         let mut live = list.clone();
         live.processes[0].live = Some(LiveProcess { start_time: 5 });
         assert_eq!(round_trip(&live), list, "nobody can act on the past");
+        assert_eq!(live_round_trip(&live), live);
     }
 
     #[test]
@@ -1665,6 +2057,7 @@ mod tests {
             paused: false,
         });
         assert_eq!(round_trip(&live), recorded);
+        assert_eq!(live_round_trip(&live), live);
     }
 
     #[test]
@@ -1700,6 +2093,16 @@ mod tests {
                 name: "Card".into(),
                 address: address.into(),
                 integrated: Some(false),
+                brand: Some("AMD".into()),
+                driver: Some("amdgpu".into()),
+                vendor_id: Some(0x1002),
+                device_id: Some(0x1638),
+                subsystem_vendor_id: Some(0x1002),
+                subsystem_device_id: Some(0x1636),
+                subsystem_vendor: Some("AMD".into()),
+                revision: Some(0xc8),
+                vbios: Some("13-CEZANNE-019".into()),
+                boot_vga: Some(true),
             }
             .into(),
             readings: GpuReadings {
@@ -1747,6 +2150,7 @@ mod tests {
                     memory_mhz: Some(13.),
                 },
                 temperature_celsius: None,
+                power_watts: Some(47.25),
             },
             ..gpu("a", None)
         };
@@ -1779,18 +2183,42 @@ mod tests {
 
     #[test]
     fn graphics_cards_recorded_before_the_kind_of_memory_still_decode() {
-        let snapshot = GpuSnapshot {
-            gpus: vec![gpu("a", Some(50.))],
+        let mut old = Encoder::default();
+        old.integer(1); // 1 GPU
+        old.text("Card");
+        old.text("a");
+        old.option(Some(false), Encoder::flag);
+        old.flag(false); // asleep
+        old.option(None::<PcieLinks>, encode_links);
+        old.option(Some(50.), Encoder::hundredths);
+        old.option(None::<GpuEngines>, |_, _| {});
+        old.option(None::<GpuMemory>, |_, _| {});
+        old.option(None::<GpuMemory>, |_, _| {});
+        old.option(None, Encoder::hundredths);
+        old.option(None, Encoder::hundredths);
+        old.option(None, Encoder::hundredths);
+        old.option(None, Encoder::celsius);
+        let old = old.into_bytes();
+        let expected = GpuSnapshot {
+            gpus: vec![Gpu {
+                info: GpuInfo {
+                    name: "Card".into(),
+                    address: "a".into(),
+                    integrated: Some(false),
+                    ..Default::default()
+                }
+                .into(),
+                readings: GpuReadings {
+                    usage: Some(50.),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
             history_end: 0,
         };
-        let mut encoder = Encoder::default();
-        snapshot.encode(&mut encoder);
-        // The only difference is the kind at the end, which here is a single byte: there is none.
-        let bytes = encoder.into_bytes();
-        let old = &bytes[..bytes.len() - 1];
         assert_eq!(
-            GpuSnapshot::decode(1, &mut Decoder::new(old)),
-            Some(snapshot)
+            GpuSnapshot::decode(1, &mut Decoder::new(&old)),
+            Some(expected)
         );
     }
 
@@ -2078,9 +2506,21 @@ mod tests {
                 chassis: Some(Chassis::Laptop),
                 model: Some("Model".into()),
                 board: Some("Board".into()),
+                board_vendor: Some("MSI".into()),
+                board_model: Some("A520M-A PRO".into()),
+                board_version: Some("1.0".into()),
+                sys_vendor: Some("MSI".into()),
+                product_name: Some("MS-7C96".into()),
+                product_version: Some("1.0".into()),
+                product_family: Some("Desktop".into()),
+                chassis_vendor: Some("MSI".into()),
+                chassis_version: Some("1.0".into()),
+                chipset: Some("AMD A520 Series Chipset".into()),
+                pci_devices_count: Some(24),
                 firmware: FirmwareInfo {
                     vendor: Some("Vendor".into()),
                     version: Some("1.G0".into()),
+                    release: Some("5.17".into()),
                     date: Some("2023-10-16".into()),
                     uefi: true,
                     secure_boot: Some(false),
@@ -2272,6 +2712,7 @@ mod tests {
             reference: "postgres:17-alpine".into(),
         });
         assert_eq!(round_trip(&live), recorded);
+        assert_eq!(live_round_trip(&live), live);
 
         for state in [
             ContainerState::Created,

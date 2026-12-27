@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use gpui::{ElementId, SharedString};
-use monitor_core::{ContainerInfo, ContainerState, DockerSnapshot, ImageInfo};
-use monitor_linux::{resume_container, run_image, start_container, stop_containers};
+use monitor_core::{ContainerInfo, ContainerState, Control, DockerSnapshot, ImageInfo};
 
 use super::control_menu::{Command, ControlMenu, Controlled, Look};
 use crate::{config::AppConfig, format};
@@ -57,7 +56,7 @@ impl Controlled for ContainerInfo {
                 explanation: "Runs it again as it was",
                 confirms: false,
                 starts_group: false,
-                work: Arc::new(move || start_container(&id)),
+                control: Control::StartContainer(id),
             }
         };
         let resume = || {
@@ -70,7 +69,7 @@ impl Controlled for ContainerInfo {
                 explanation: "Lets it continue",
                 confirms: false,
                 starts_group: false,
-                work: Arc::new(move || resume_container(&id)),
+                control: Control::ResumeContainer(id),
             }
         };
         let stop = || stop("Stop".into(), "Asks it to end", vec![id.clone()]);
@@ -126,7 +125,7 @@ impl Controlled for ImageInfo {
             explanation: "In a new container, with its defaults",
             confirms: false,
             starts_group: false,
-            work: Arc::new(move || run_image(&reference)),
+            control: Control::RunImage(reference),
         };
         let up = containers_of(self, docker).filter(|container| container.state.is_up());
         let up: Vec<_> = up.filter_map(Controlled::key).collect();
@@ -154,7 +153,7 @@ fn stop(label: SharedString, explanation: &'static str, ids: Vec<Arc<str>>) -> C
         explanation,
         confirms: true,
         starts_group: false,
-        work: Arc::new(move || stop_containers(&ids)),
+        control: Control::StopContainers(ids),
     }
 }
 

@@ -1,13 +1,12 @@
 //! What can be done to a whole app.
 
-use std::{process, sync::Arc};
+use std::sync::Arc;
 
 use gpui::{ElementId, SharedString};
-use monitor_core::{AppInfo, AppListSnapshot, LiveApp};
-use monitor_linux::{ProcessAction, control_app};
+use monitor_core::{AppInfo, AppListSnapshot, Control, LiveApp, ProcessAction};
 
 use super::control_menu::{Command, ControlMenu, Controlled, infinitive, verb};
-use crate::{config::AppConfig, format};
+use crate::{config::AppConfig, format, platform::own_pid};
 
 pub type AppMenu = ControlMenu<AppInfo>;
 
@@ -46,7 +45,6 @@ impl Controlled for AppInfo {
             return Vec::new();
         };
         let command = |action: ProcessAction| {
-            let processes = live.processes.clone();
             Command {
                 look: action.into(),
                 verb: infinitive(action),
@@ -56,7 +54,10 @@ impl Controlled for AppInfo {
                 // It affects every window, and in a terminal everything that runs there.
                 confirms: action != ProcessAction::Resume,
                 starts_group: false,
-                work: Arc::new(move || control_app(&processes, action)),
+                control: Control::App {
+                    processes: live.processes.to_vec(),
+                    action,
+                },
             }
         };
         available(live).into_iter().map(command).collect()
@@ -65,7 +66,10 @@ impl Controlled for AppInfo {
 
 fn available(live: &LiveApp) -> Vec<ProcessAction> {
     use ProcessAction::*;
-    let is_own = live.processes.iter().any(|(pid, _)| *pid == process::id());
+    let is_own = live
+        .processes
+        .iter()
+        .any(|(pid, _)| Some(*pid) == own_pid());
     if live.processes.is_empty() {
         Vec::new()
     } else if live.paused {
@@ -89,6 +93,8 @@ fn explain(action: ProcessAction) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::process;
+
     use ProcessAction::*;
 
     use super::*;

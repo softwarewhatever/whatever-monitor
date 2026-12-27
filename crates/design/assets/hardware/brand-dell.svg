@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 80 80">
+  <rect width="80" height="80" rx="18" fill="#007DB8"/>
+  <circle cx="40" cy="40" r="30" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
+  <!-- Geometric D-E-L-L with tilted E -->
+  <g fill="#FFFFFF">
+    <path d="M15 31 H21.5 C26.5 31 29.8 34.5 29.8 40 C29.8 45.5 26.5 49 21.5 49 H15 Z M19.6 35.2 V44.8 H21.2 C23.8 44.8 25.1 43 25.1 40 C25.1 37 23.8 35.2 21.2 35.2 Z"/>
+    <path d="M31.5 36.2 L42.5 30 L44.3 33.2 L36.8 37.4 L38 39.5 L44.6 35.8 L46.3 38.8 L39.7 42.5 L40.9 44.6 L48.4 40.4 L50.2 43.6 L39.2 49.8 Z"/>
+    <path d="M49 31 H53.6 V44.8 H59 V49 H49 Z"/>
+    <path d="M60.5 31 H65.1 V44.8 H69.5 V49 H60.5 Z"/>
+  </g>
+</svg>

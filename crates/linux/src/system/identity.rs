@@ -4,7 +4,7 @@ use std::{env, fs, path::Path};
 
 use monitor_core::{Chassis, FailureCause, FailureLog, FirmwareInfo, SystemInfo};
 
-use crate::{company, disk::drives::text};
+use crate::{company, disk::drives::text, pci_ids};
 
 /// What the firmware says about the machine. ARM boards mostly do not have it.
 const DMI: &str = "sys/class/dmi/id";
@@ -28,6 +28,18 @@ pub(super) fn read(root: &Path, failures: &mut FailureLog) -> SystemInfo {
     let desktop = variable("Desktop", "XDG_CURRENT_DESKTOP");
     let session = variable("Type of session", "XDG_SESSION_TYPE");
     let machine = Machine::read(root, failures);
+    let pci_table = pci_ids::read_table();
+    let (chipset, pci_devices_count) = read_pci_summary(root, pci_table.as_deref());
+    let opt_dmi = |file: &str| dmi(root, file).ok();
+    let board_vendor = opt_dmi("board_vendor").map(|name| company::short_name(&name));
+    let board_model = opt_dmi("board_name");
+    let board_version = opt_dmi("board_version");
+    let sys_vendor = opt_dmi("sys_vendor").map(|name| company::short_name(&name));
+    let product_name = opt_dmi("product_name");
+    let product_version = opt_dmi("product_version");
+    let product_family = opt_dmi("product_family");
+    let chassis_vendor = opt_dmi("chassis_vendor").map(|name| company::short_name(&name));
+    let chassis_version = opt_dmi("chassis_version");
     SystemInfo {
         host_name,
         os: read_os(root, failures),
@@ -43,6 +55,17 @@ pub(super) fn read(root: &Path, failures: &mut FailureLog) -> SystemInfo {
         chassis: machine.chassis,
         model: machine.model,
         board: machine.board,
+        board_vendor,
+        board_model,
+        board_version,
+        sys_vendor,
+        product_name,
+        product_version,
+        product_family,
+        chassis_vendor,
+        chassis_version,
+        chipset,
+        pci_devices_count,
         firmware: read_firmware(root, failures),
     }
 }
@@ -199,6 +222,7 @@ fn read_firmware(root: &Path, failures: &mut FailureLog) -> FirmwareInfo {
         firmware.vendor =
             load("Maker of the firmware", "bios_vendor").map(|name| company::short_name(&name));
         firmware.version = load("Version of the firmware", "bios_version");
+        firmware.release = dmi(root, "bios_release").ok();
         firmware.date = load("Date of the firmware", "bios_date").map(|date| sortable_date(&date));
     }
     firmware
@@ -210,6 +234,69 @@ fn sortable_date(date: &str) -> String {
     match parts[..] {
         [month, day, year] if year.len() == 4 => format!("{year}-{month:0>2}-{day:0>2}"),
         _ => date.to_owned(),
+    }
+}
+
+fn read_pci_summary(root: &Path, pci_table: Option<&str>) -> (Option<String>, Option<u32>) {
+    let Ok(entries) = fs::read_dir(root.join("sys/bus/pci/devices")) else {
+        return (None, None);
+    };
+    let mut count = 0_u32;
+    let mut chipset = None;
+    let mut isa_bridge = None;
+    let mut host_bridge = None;
+    for entry in entries.flatten() {
+        count += 1;
+        let Some(table) = pci_table else {
+            continue;
+        };
+        let path = entry.path();
+        let (Some(vendor), Some(device)) = (read_hex(&path, "vendor"), read_hex(&path, "device"))
+        else {
+            continue;
+        };
+        let Some(raw) = pci_ids::find_device_raw(table, vendor, device) else {
+            continue;
+        };
+        let vendor_name = pci_ids::find_vendor(table, vendor)
+            .map(|name| short_pci_vendor(&name))
+            .unwrap_or_default();
+        if chipset.is_none()
+            && let Some(idx) = raw.find("Chipset")
+        {
+            let prefix = raw[..idx + "Chipset".len()].trim();
+            chipset = Some(join_vendor_name(&vendor_name, prefix));
+        }
+        let class = read_hex(&path, "class").map(|class| class >> 8);
+        if isa_bridge.is_none() && class == Some(0x0601) {
+            isa_bridge = Some(join_vendor_name(&vendor_name, &raw));
+        } else if host_bridge.is_none() && class == Some(0x0600) {
+            host_bridge = Some(join_vendor_name(&vendor_name, &raw));
+        }
+    }
+    let chipset = chipset.or(isa_bridge).or(host_bridge);
+    (chipset, (count > 0).then_some(count))
+}
+
+fn read_hex(device: &Path, file: &str) -> Option<u32> {
+    let text = fs::read_to_string(device.join(file)).ok()?;
+    u32::from_str_radix(text.trim().strip_prefix("0x")?, 16).ok()
+}
+
+fn short_pci_vendor(name: &str) -> String {
+    if let Some((_, bracket)) = name.split_once('[')
+        && let Some((short, _)) = bracket.split_once(']')
+    {
+        return short.trim().to_owned();
+    }
+    company::short_name(name)
+}
+
+fn join_vendor_name(vendor: &str, name: &str) -> String {
+    if vendor.is_empty() || name.to_lowercase().starts_with(&vendor.to_lowercase()) {
+        name.to_owned()
+    } else {
+        format!("{vendor} {name}")
     }
 }
 
@@ -321,6 +408,7 @@ mod tests {
         let expected = FirmwareInfo {
             vendor: Some("American Megatrends".into()),
             version: Some("1.G0".into()),
+            release: None,
             date: Some("2023-10-16".into()),
             uefi: true,
             secure_boot: Some(true),
@@ -333,5 +421,29 @@ mod tests {
         fs::write(&secure_boot, [6]).unwrap();
         assert_eq!(read_firmware(root.path(), &mut failures).secure_boot, None);
         assert_eq!(failures.failures()[0].cause, FailureCause::Malformed);
+    }
+
+    #[test]
+    fn reads_chipset_and_pci_device_count() {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            &[
+                ("sys/bus/pci/devices/0000:00:00.0/vendor", "0x1022"),
+                ("sys/bus/pci/devices/0000:00:00.0/device", "0x1630"),
+                ("sys/bus/pci/devices/0000:00:00.0/class", "0x060000"),
+                ("sys/bus/pci/devices/0000:16:00.0/vendor", "0x1022"),
+                ("sys/bus/pci/devices/0000:16:00.0/device", "0x43ee"),
+                ("sys/bus/pci/devices/0000:16:00.0/class", "0x0c0330"),
+            ],
+        );
+        let table = "\
+1022  Advanced Micro Devices, Inc. [AMD]
+\t1630  Renoir/Cezanne Root Complex
+\t43ee  A520 Series Chipset USB 3.1 XHCI Controller
+";
+        let (chipset, count) = read_pci_summary(root.path(), Some(table));
+        assert_eq!(chipset.as_deref(), Some("AMD A520 Series Chipset"));
+        assert_eq!(count, Some(2));
     }
 }

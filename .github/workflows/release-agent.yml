@@ -1,0 +1,71 @@
+name: Release Agent
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build static agent binary
+        run: cargo build --release --target ${{ matrix.target }} -p whatever-monitor-agent
+
+      - name: Strip and package artifact
+        run: |
+          bin="target/${{ matrix.target }}/release/whatever-monitor-agent"
+          strip "$bin" || true
+          cp "$bin" "whatever-monitor-agent-${{ matrix.target }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whatever-monitor-agent-${{ matrix.target }}
+          path: whatever-monitor-agent-${{ matrix.target }}
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          sha256sum whatever-monitor-agent-* > SHA256SUMS
+          cat SHA256SUMS
+
+      # To keep source code private while serving public downloads, add a
+      # `repository: owner/whatever-monitor-releases` and `token: ${{ secrets.RELEASES_TOKEN }}`
+      # input below.
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/whatever-monitor-agent-*
+            dist/SHA256SUMS
+          generate_release_notes: true

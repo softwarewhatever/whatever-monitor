@@ -13,7 +13,7 @@ use super::{
     engines::{EngineLoads, Loads},
     names,
 };
-use crate::{pcie::LinkFiles, sysfs::Attribute};
+use crate::{company, pci_ids, pcie::LinkFiles, sysfs::Attribute};
 
 const PCI_DEVICES: &str = "/sys/bus/pci/devices";
 
@@ -88,10 +88,11 @@ pub(super) fn discover(failures: &mut FailureLog) -> Vec<Card> {
         .filter(|device| is_graphics_card(device))
         .collect();
     devices.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    let pci_table = pci_ids::read_table();
     devices
         .iter()
         .filter_map(|device| {
-            let card = Card::open(device, failures);
+            let card = Card::open(device, pci_table.as_deref(), failures);
             if card.is_none() {
                 let device = device.display().to_string();
                 failures.add("Graphics card", device, FailureCause::Malformed);
@@ -108,16 +109,20 @@ fn is_graphics_card(device: &Path) -> bool {
 }
 
 impl Card {
-    fn open(device: &Path, failures: &mut FailureLog) -> Option<Self> {
+    fn open(device: &Path, pci_table: Option<&str>, failures: &mut FailureLog) -> Option<Self> {
         let address = device.file_name()?.to_str()?.to_owned();
         let vendor = read_hex(device, "vendor")?;
+        let device_id = read_hex(device, "device")?;
+        let revision = read_hex(device, "revision");
+        let subsystem_vendor_id = read_hex(device, "subsystem_vendor");
+        let subsystem_device_id = read_hex(device, "subsystem_device");
         let brand = Brand::from_vendor(vendor);
         let driver = fs::read_link(device.join("driver")).ok();
         let driver = driver.as_deref().and_then(Path::file_name);
-        let driver = driver.and_then(|name| name.to_str());
-        let adapter = brand.adapter(driver, device);
+        let driver = driver.and_then(|name| name.to_str()).map(str::to_owned);
+        let adapter = brand.adapter(driver.as_deref(), device);
         if adapter.is_none() {
-            let (source, cause) = match driver {
+            let (source, cause) = match driver.as_deref() {
                 Some(driver) => (format!("driver {driver}"), FailureCause::Unsupported),
                 None => (
                     device.join("driver").display().to_string(),
@@ -129,15 +134,43 @@ impl Card {
         let name = names::find(
             brand,
             vendor,
-            read_hex(device, "device")?,
-            read_hex(device, "revision").unwrap_or(0),
+            device_id,
+            revision.unwrap_or(0),
+            pci_table,
             failures,
         );
+        let brand_name = brand.label().map(str::to_owned).or_else(|| {
+            pci_ids::find_vendor(pci_table?, vendor).map(|vendor| company::short_name(&vendor))
+        });
+        let subsystem_vendor = subsystem_vendor_id
+            .and_then(|id| pci_ids::find_vendor(pci_table?, id))
+            .map(|vendor| company::short_name(&vendor));
+        let vbios = fs::read_to_string(device.join("vbios_version"))
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty());
+        let boot_vga = fs::read_to_string(device.join("boot_vga"))
+            .ok()
+            .and_then(|text| match text.trim() {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            });
         Some(Self {
             info: Arc::new(GpuInfo {
                 name,
                 address,
                 integrated: adapter.as_ref().and_then(|adapter| adapter.integrated()),
+                brand: brand_name,
+                driver,
+                vendor_id: Some(vendor),
+                device_id: Some(device_id),
+                subsystem_vendor_id,
+                subsystem_device_id,
+                subsystem_vendor,
+                revision,
+                vbios,
+                boot_vga,
             }),
             power: Attribute::open(device.join("power/runtime_status")),
             link: LinkFiles::open(&brand.link_end(device)),
@@ -210,7 +243,7 @@ mod tests {
         assert!(is_graphics_card(&device));
 
         let mut failures = FailureLog::default();
-        let card = Card::open(&device, &mut failures).unwrap();
+        let card = Card::open(&device, None, &mut failures).unwrap();
         assert!(!card.has_adapter());
         let expected = Failure {
             what: "Readings of the card at 0000:01:00.0".into(),
@@ -221,6 +254,10 @@ mod tests {
         let gpu = card.read(None, &mut failures);
         assert_eq!(gpu.info.name, "NVIDIA graphics (ffff)");
         assert_eq!(gpu.info.address, "0000:01:00.0");
+        assert_eq!(gpu.info.brand.as_deref(), Some("NVIDIA"));
+        assert_eq!(gpu.info.driver.as_deref(), Some("nvidia"));
+        assert_eq!(gpu.info.vendor_id, Some(0x10de));
+        assert_eq!(gpu.info.device_id, Some(0xffff));
         assert_eq!(gpu.readings, GpuReadings::default());
         let expected = PcieLinks {
             current: PcieLink {
@@ -242,7 +279,7 @@ mod tests {
         write(&device, &NVIDIA);
         write(&device, &[("power/runtime_status", "suspended")]);
         let mut failures = FailureLog::default();
-        let card = Card::open(&device, &mut failures).unwrap();
+        let card = Card::open(&device, None, &mut failures).unwrap();
         failures.clear();
         let gpu = card.read(None, &mut failures);
         assert_eq!(failures.failures(), [], "it is not a failure to be asleep");

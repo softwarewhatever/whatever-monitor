@@ -1,0 +1,21 @@
+[package]
+name = "whatever-monitor-agent"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+env_logger.workspace = true
+libc.workspace = true
+log.workspace = true
+monitor-core.workspace = true
+monitor-history.workspace = true
+monitor-linux.workspace = true
+monitor-protocol.workspace = true
+monitor-sources.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

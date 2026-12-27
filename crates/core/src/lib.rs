@@ -1,6 +1,7 @@
 //! Platform- and UI-independent core: collectors, their runner, and the snapshots they produce.
 
 mod cadence;
+mod control;
 mod engine;
 mod failure;
 mod gate;
@@ -13,6 +14,7 @@ mod topic;
 mod traffic;
 
 pub use cadence::{Cadence, Step};
+pub use control::{Control, ControlFailure, ProcessAction, Reach};
 pub use engine::{Engine, WakeReceiver};
 pub use failure::{
     CollectorFailures, Failure, FailureCause, FailureLog, LoadFailure, LoadFailureCollector,
@@ -26,16 +28,16 @@ pub use history::{
 pub use record::{Decoder, Encoder, Recordable, Timestamp};
 pub use snapshot::{
     AdapterKind, AppInfo, AppListSnapshot, Battery, BatteryState, Chassis, CompressedMemory,
-    ContainerInfo, ContainerState, CoreClock, CoreHistory, CoreUsage, CpuInfo, CpuSensors,
-    CpuSnapshot, CpuUsage, Disk, DiskActivity, DiskConnection, DiskInfo, DiskKind, DiskMetric,
-    DiskSnapshot, DiskTraffic, Display, DockerSnapshot, DockerStatus, FirmwareInfo, Gpu, GpuClocks,
-    GpuEngines, GpuInfo, GpuMemory, GpuMetric, GpuReadings, GpuSnapshot, ImageInfo, LiveApp,
-    LiveContainer, LiveImage, LiveProcess, LoadAverage, MemoryBreakdown, MemoryDetails, MemoryInfo,
-    MemoryMetric, MemoryModule, MemoryRates, MemorySnapshot, MemoryTimings, NetworkAdapter,
-    NetworkAdapterInfo, NetworkRates, NetworkShare, NetworkSnapshot, NetworkTotal, PcieLink,
-    PcieLinks, Pressure, ProcessInfo, ProcessListSnapshot, ProcessState, Ssd, SsdHealth, SsdInfo,
-    SsdSnapshot, SsdWarning, SystemInfo, SystemSnapshot, VideoUsage, Volume, VolumeSpace, VramKind,
-    process_tree,
+    ContainerInfo, ContainerState, CoreClock, CoreHistory, CoreUsage, CpuCache, CpuInfo,
+    CpuSensors, CpuSnapshot, CpuUsage, Disk, DiskActivity, DiskConnection, DiskInfo, DiskKind,
+    DiskMetric, DiskSnapshot, DiskTraffic, Display, DockerSnapshot, DockerStatus, FirmwareInfo,
+    Gpu, GpuClocks, GpuEngines, GpuInfo, GpuMemory, GpuMetric, GpuReadings, GpuSnapshot, ImageInfo,
+    LiveApp, LiveContainer, LiveImage, LiveProcess, LoadAverage, MemoryBreakdown, MemoryDetails,
+    MemoryInfo, MemoryMetric, MemoryModule, MemoryRates, MemorySlot, MemorySnapshot, MemoryTimings,
+    NetworkAdapter, NetworkAdapterInfo, NetworkRates, NetworkShare, NetworkSnapshot, NetworkTotal,
+    PcieLink, PcieLinks, Pressure, ProcessInfo, ProcessListSnapshot, ProcessState, Ssd, SsdHealth,
+    SsdInfo, SsdSnapshot, SsdWarning, SystemInfo, SystemSnapshot, VideoUsage, Volume, VolumeSpace,
+    VramKind, process_tree,
 };
 pub use sources::{
     BrokenSourceFile, DEFAULT_INTERVAL_SECS, DEFAULT_MAX_SERIES, ExternalSourcesSnapshot,

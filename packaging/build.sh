@@ -7,7 +7,8 @@
 # Everything happens in a container with an old glibc, since a binary only runs on systems whose
 # glibc is at least as new as the one it was built with. Needs podman or docker, and the network.
 #
-# MAINTAINER="Name <email>" sets who the packages say maintains them.
+# MAINTAINER="Name <email>" sets who the packages say maintains them, instead of the author in
+# Cargo.toml. To sign the packages, run packaging/sign.sh afterwards.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -38,7 +39,7 @@ user=()
 # No SELinux relabeling: it would change the labels of the whole repository.
 "$engine" run --rm --security-opt label=disable "${user[@]}" \
     -v "$root:/src:ro" -v "$cache:/cache" -v "$out:/out" \
-    -e MAINTAINER="${MAINTAINER:-whatever-monitor maintainers}" \
+    -e MAINTAINER="${MAINTAINER:-}" \
     "$image" /src/packaging/package.sh "${formats[@]}"
 
 ls -lh "$out"

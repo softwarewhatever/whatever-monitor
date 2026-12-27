@@ -9,16 +9,28 @@ use monitor_design::{Chip, EmblemState, MetricBar};
 
 use super::{
     chart::{MetricChart, PageChart, Plotted},
+    hardware_detail,
     page::{Heading, adaptive, detail_tiles, reading, toggle, toggles},
     temperature::{TemperatureChart, TemperatureSource},
 };
 use crate::{
-    config::{AppConfig, ChartConfig, GpuConfig},
+    config::{AppConfig, ChartConfig, GpuConfig, GpuTab},
     format,
     hub::{Hub, TopicSubscription},
     layout::Page,
     selection::Selection,
 };
+
+impl GpuTab {
+    const ALL: [Self; 2] = [Self::Overview, Self::Hardware];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Hardware => "Hardware",
+        }
+    }
+}
 
 /// Shows one graphics card, chosen in the config. The chart and the bars animate on their own
 /// schedules, so each is a cached view.
@@ -90,7 +102,7 @@ impl GpuPage {
             MetricChart::<GpuChart>::min_height(cx.global::<AppConfig>(), size.width);
         let style = || StyleRefinement::default().w_full();
 
-        div()
+        let page = div()
             .id("gpu")
             .debug_selector(|| "gpu-page".into())
             .size_full()
@@ -112,29 +124,47 @@ impl GpuPage {
                 .element(size.width, cx),
             )
             .children(chooser)
-            .child(Self::toggles(config, has_temperature))
-            .when(config.chart.shown, |page| {
-                page.child(
-                    self.chart
-                        .clone()
-                        .cached(style().flex_1().min_h(chart_height)),
-                )
-            })
-            .when(config.temperature && has_temperature, |page| {
-                page.child(TemperatureChart::element(
-                    &self.temperature,
-                    !config.chart.shown,
-                ))
-            })
-            .when(bars_height > px(0.), |page| {
-                page.child(self.bars.clone().cached(style().flex_none().h(bars_height)))
-            })
-            .when(config.details, |page| {
-                page.children(gpu.map(|gpu| {
-                    detail_tiles(details(gpu), size.width, Self::MIN_DETAIL_WIDTH, cx)
-                        .debug_selector(|| "gpu-details".into())
-                }))
-            })
+            .child(Self::tabs(config.tab));
+        match config.tab {
+            GpuTab::Overview => page
+                .child(Self::toggles(config, has_temperature))
+                .when(config.chart.shown, |page| {
+                    page.child(
+                        self.chart
+                            .clone()
+                            .cached(style().flex_1().min_h(chart_height)),
+                    )
+                })
+                .when(config.temperature && has_temperature, |page| {
+                    page.child(TemperatureChart::element(
+                        &self.temperature,
+                        !config.chart.shown,
+                    ))
+                })
+                .when(bars_height > px(0.), |page| {
+                    page.child(self.bars.clone().cached(style().flex_none().h(bars_height)))
+                })
+                .when(config.details, |page| {
+                    page.children(gpu.map(|gpu| {
+                        detail_tiles(details(gpu), size.width, Self::MIN_DETAIL_WIDTH, cx)
+                            .debug_selector(|| "gpu-details".into())
+                    }))
+                }),
+            GpuTab::Hardware => page.child(hardware_detail::gpu_hardware(gpu, size.width, cx)),
+        }
+    }
+
+    fn tabs(tab: GpuTab) -> Div {
+        let selected = GpuTab::ALL.iter().position(|other| *other == tab);
+        hardware_detail::tabs_bar(
+            "gpu-tabs",
+            "gpu-tabs",
+            GpuTab::ALL.map(GpuTab::label),
+            selected.unwrap_or_default(),
+            |index, _, cx| {
+                AppConfig::update(cx, |app| app.gpu.tab = GpuTab::ALL[index]);
+            },
+        )
     }
 
     fn chooser(snapshot: &GpuSnapshot, shown: usize) -> Div {
@@ -523,5 +553,18 @@ mod tests {
         assert_eq!(details(&gpu)[0], expected);
         gpu.readings.clocks.memory_mhz = None;
         assert_eq!(details(&gpu)[0], ("VRAM type".into(), "GDDR6".into()));
+    }
+
+    #[gpui::test]
+    fn the_hardware_tab_shows_gpu_details(cx: &mut TestAppContext) {
+        let (hub, _engine, wakes) = cx.update(fake_app);
+        show_page(cx);
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.update(|_, cx| hub.deliver_next(&wakes, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("gpu-hardware").is_none());
+        cx.update(|_, cx| AppConfig::update(cx, |app| app.gpu.tab = GpuTab::Hardware));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("gpu-hardware").is_some());
     }
 }

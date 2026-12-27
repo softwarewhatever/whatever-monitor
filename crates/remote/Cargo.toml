@@ -1,0 +1,16 @@
+[package]
+name = "monitor-remote"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+log.workspace = true
+monitor-core.workspace = true
+monitor-protocol.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

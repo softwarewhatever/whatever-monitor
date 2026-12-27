@@ -199,11 +199,12 @@ mod tests {
     use crate::{
         board::{Board, Reading},
         config::{
-            AppColumn, AppsConfig, ChartConfig, ContainerColumn, CpuChartMode, CpuConfig,
-            DisksConfig, DockerConfig, FailuresConfig, GpuConfig, HistoryConfig, ImageColumn,
-            LOCAL_SERVER_ID, MemoryAppColumn, MemoryAppsConfig, MemoryConfig, MemoryTab,
-            NetworkConfig, Order, ProcessColumn, ProcessOrder, ProcessesConfig, RemoteServer,
-            ServersConfig, SourcesConfig, SourcesTab, SystemConfig, TimeSpan,
+            AppColumn, AppsConfig, ChartConfig, ContainerColumn, CpuChartMode, CpuConfig, CpuTab,
+            DisksConfig, DockerConfig, FailuresConfig, GpuConfig, GpuTab, HistoryConfig,
+            ImageColumn, LOCAL_SERVER_ID, MemoryAppColumn, MemoryAppsConfig, MemoryConfig,
+            MemoryTab, NetworkConfig, Order, ProcessColumn, ProcessOrder, ProcessesConfig,
+            RemoteServer, ServersConfig, SourcesConfig, SourcesTab, SystemConfig, SystemTab,
+            TimeSpan,
         },
         layout::{Layout, Page},
         views::{
@@ -270,6 +271,7 @@ mod tests {
             layout,
             board,
             system: SystemConfig {
+                tab: SystemTab::Motherboard,
                 overview: false,
                 usage: false,
                 hardware: false,
@@ -278,6 +280,7 @@ mod tests {
                 virtual_adapters: true,
             },
             cpu: CpuConfig {
+                tab: CpuTab::Hardware,
                 chart,
                 mode: CpuChartMode::PerCore,
                 temperature: false,
@@ -285,7 +288,7 @@ mod tests {
                 sleep: false,
             },
             memory: MemoryConfig {
-                tab: MemoryTab::Apps,
+                tab: MemoryTab::Hardware,
                 chart,
                 metrics: vec![MemoryMetric::Swap, MemoryMetric::Waiting]
                     .try_into()
@@ -302,6 +305,7 @@ mod tests {
                 },
             },
             gpu: GpuConfig {
+                tab: GpuTab::Hardware,
                 selected: 1,
                 chart,
                 metrics: vec![GpuMetric::Copy, GpuMetric::VideoDecode]

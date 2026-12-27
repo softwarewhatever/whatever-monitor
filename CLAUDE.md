@@ -54,6 +54,16 @@ The app shows either now or one past moment, and every new feature must support 
 - Add each new setting to `everything_changed` in `app/src/persister.rs`, which tests that all of them
   survive a restart. A saved value may no longer fit, such as the index of a removed device: handle it.
 
+**In a sandbox**
+- In a Flatpak the app sees almost nothing of the machine, so "this computer" is an agent outside, over
+  the same protocol as a server (`RemoteBackend::run_local`). It has to do all that `LocalBackend` does.
+- To act on the machine, add a variant to `Control` in `core`, do it in `Controller` in `linux`, and
+  call it through `Backend::control`. Never call `monitor_linux` from a view.
+- What it takes to act on something, like the `live` of a process, is never recorded. Write it in
+  `Recordable::encode_live`, or it does not reach the app in the sandbox.
+- Run a program of the machine with `host_command` in `remote`, or in the agent; never directly.
+- An agent on a server is read-only: only the one that the app itself runs has `Access::Owner`.
+
 **What cannot be loaded**
 - Never swallow a failure to load something: every `Collector` is also a `LoadFailure`, and reports
   what its latest `collect` did not get, from where and why. Read with `Result<_, FailureCause>`, and

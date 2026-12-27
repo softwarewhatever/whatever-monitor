@@ -1,20 +1,25 @@
 //! Acts on all the processes of an app together.
 
-use std::{collections::BTreeMap, fs, process};
-
-use monitor_core::FailureCause;
-
-use super::units;
-use crate::{
-    process::read_stat,
-    process_control::{ControlFailure, ProcessAction, Reach, control_process},
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs, process,
 };
 
+use monitor_core::{ControlFailure, FailureCause, ProcessAction, Reach};
+
+use super::units;
+use crate::{process::read_stat, process_control::control_process};
+
 /// Acts on an app, given the PID and the start time of each of its processes. Includes those it has
-/// started since, and leaves out any that are not the same anymore.
+/// started since, and leaves out any that are not the same anymore. Those in `own` are what the user
+/// is acting with, so they are never paused.
 ///
 /// Reads files for every process, so do not call it on the UI thread.
-pub fn control_app(processes: &[(u32, u64)], action: ProcessAction) -> Result<(), ControlFailure> {
+pub fn control_app(
+    processes: &[(u32, u64)],
+    action: ProcessAction,
+    own: &HashSet<u32>,
+) -> Result<(), ControlFailure> {
     let mut targets = current(processes).map_err(|cause| ControlFailure {
         failed: processes.len(),
         total: processes.len(),
@@ -23,14 +28,16 @@ pub fn control_app(processes: &[(u32, u64)], action: ProcessAction) -> Result<()
     if action == ProcessAction::End {
         spare_sandboxes(&mut targets);
     }
-    let own = process::id();
-    if action == ProcessAction::Pause {
-        // It could not resume itself.
-        targets.remove(&own);
+    if action == ProcessAction::Pause && !targets.is_empty() {
+        targets.retain(|pid, _| !own.contains(pid));
+        if targets.is_empty() {
+            let cause = "it is this app, which could not resume itself";
+            return Err(ControlFailure::of_one(FailureCause::Other(cause.into())));
+        }
     }
     // If this app is one of them, the others must not outlive it.
     let mut order: Vec<_> = targets.into_iter().collect();
-    order.sort_by_key(|(pid, _)| *pid == own);
+    order.sort_by_key(|(pid, _)| *pid == process::id());
 
     let total = order.len();
     let mut failures = order.into_iter().filter_map(|(pid, start_time)| {
@@ -118,7 +125,10 @@ mod tests {
 
         let other = [(pid, start_time + 1)];
         assert!(current(&other).unwrap().is_empty());
-        assert_eq!(control_app(&other, ProcessAction::Kill), Ok(()));
+        assert_eq!(
+            control_app(&other, ProcessAction::Kill, &HashSet::new()),
+            Ok(())
+        );
     }
 
     fn wait_until(mut condition: impl FnMut() -> bool) {
@@ -150,6 +160,7 @@ mod tests {
         });
         let processes = units::of_process(pid).unwrap().unwrap().processes;
         assert!(!processes.contains(&process::id()));
+        let none = HashSet::new();
         // One is enough to find the others.
         let known = [(pid, start_of(pid).unwrap().unwrap())];
         let states = || -> Vec<_> {
@@ -157,11 +168,11 @@ mod tests {
             states.map(|stat| stat.state).collect()
         };
 
-        control_app(&known, ProcessAction::Pause).unwrap();
+        control_app(&known, ProcessAction::Pause, &none).unwrap();
         wait_until(|| states() == [ProcessState::Stopped; 3]);
-        control_app(&known, ProcessAction::Resume).unwrap();
+        control_app(&known, ProcessAction::Resume, &none).unwrap();
         wait_until(|| !states().contains(&ProcessState::Stopped));
-        control_app(&known, ProcessAction::End).unwrap();
+        control_app(&known, ProcessAction::End, &none).unwrap();
         assert!(!child.0.wait().unwrap().success());
         wait_until(|| states().is_empty());
     }

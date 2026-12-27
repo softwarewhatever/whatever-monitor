@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 Whatever Software Lab -->
+<component type="desktop-application">
+  <id>io.github.softwarewhatever.whatever-monitor</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Whatever Monitor</name>
+  <summary>Watch your PC, now or in the past</summary>
+  <developer id="io.github.softwarewhatever">
+    <name>Whatever Software Lab</name>
+  </developer>
+  <description>
+    <p>Whatever Monitor shows what your computer is doing, and remembers it. Drag the time bar back to see how everything was at any moment that was recorded: not only a chart, but every page.</p>
+    <ul>
+      <li>Processors, memory, graphics cards, disks and the network, with charts that you can combine</li>
+      <li>What each app and process uses, with actions to pause or end them</li>
+      <li>Docker containers and images</li>
+      <li>The health of SSDs, temperatures and details of the hardware</li>
+      <li>Your servers too, over SSH</li>
+      <li>A board of your own, with the charts that you choose</li>
+      <li>Colors taken from your wallpaper</li>
+    </ul>
+    <p>What can be measured depends on the hardware and its drivers. AMD graphics cards report the most. The history of network traffic needs vnStat on the computer.</p>
+  </description>
+  <launchable type="desktop-id">io.github.softwarewhatever.whatever-monitor.desktop</launchable>
+  <provides>
+    <binary>whatever-monitor</binary>
+  </provides>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <branding>
+    <color type="primary" scheme_preference="light">#a6dcd3</color>
+    <color type="primary" scheme_preference="dark">#1d4a45</color>
+  </branding>
+  <content_rating type="oars-1.1" />
+  <url type="homepage">https://github.com/softwarewhatever/whatever-monitor</url>
+  <url type="bugtracker">https://github.com/softwarewhatever/whatever-monitor/issues</url>
+  <url type="vcs-browser">https://github.com/softwarewhatever/whatever-monitor</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.0/docs/screenshots/cpu.png</image>
+      <caption>The processor, with its temperature and every core</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.0/docs/screenshots/past.png</image>
+      <caption>Back at a moment when the processor was busy</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.0/docs/screenshots/split.png</image>
+      <caption>Two pages next to each other</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.0/docs/screenshots/board.png</image>
+      <caption>A board with the charts that you choose</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.0/docs/screenshots/system.png</image>
+      <caption>The whole computer at a glance</caption>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.1.0" date="2026-12-27">
+      <description>
+        <p>The first release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

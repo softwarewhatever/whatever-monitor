@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 80 80">
+  <rect width="80" height="80" rx="18" fill="#D91E2A"/>
+  <!-- Iconic AMD arrow mark -->
+  <path d="M22 16 H64 V58 L52 46 V28 H34 Z" fill="#FFFFFF"/>
+  <path d="M22 36 L34 24 V46 H56 L44 58 H22 Z" fill="#FFFFFF" opacity="0.92"/>
+  <!-- Geometric AMD bars -->
+  <rect x="22" y="63" width="36" height="4" rx="2" fill="#FFFFFF" opacity="0.8"/>
+</svg>

@@ -2,6 +2,9 @@
 name = "monitor-windows"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 jiff.workspace = true

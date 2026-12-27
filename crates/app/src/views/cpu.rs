@@ -10,16 +10,28 @@ use monitor_design::{
 
 use super::{
     chart::{Axes, MIN_CHART_HEIGHT, history_chart, small_history_chart},
+    hardware_detail,
     page::{Heading, adaptive, reading, toggle, toggles},
     sidebar::Summary,
     temperature::{TemperatureChart, TemperatureSource},
 };
 use crate::{
-    config::{AppConfig, ChartConfig, CpuChartMode, CpuConfig},
+    config::{AppConfig, ChartConfig, CpuChartMode, CpuConfig, CpuTab},
     format,
     hub::{Hub, TopicSubscription},
     layout::Page,
 };
+
+impl CpuTab {
+    const ALL: [Self; 2] = [Self::Overview, Self::Hardware];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Hardware => "Hardware",
+        }
+    }
+}
 
 /// Lays out the total, the chart and the core bars. Those animate on their own schedules, so each is
 /// a cached view. Only leaves may be: redrawing a cached view turns caching off for everything
@@ -79,7 +91,7 @@ impl CpuPage {
         };
         let style = || StyleRefinement::default().w_full();
 
-        div()
+        let page = div()
             .id("cpu")
             .debug_selector(|| "cpu-page".into())
             .size_full()
@@ -114,29 +126,51 @@ impl CpuPage {
                 }
                 .element(size.width, cx),
             )
-            .child(Self::toggles(config, has_temperature, has_sleep))
-            .when(config.chart.shown, |page| {
-                page.child(
-                    self.chart
-                        .clone()
-                        .cached(style().flex_1().min_h(chart_height)),
-                )
-            })
-            .when(config.temperature && has_temperature, |page| {
-                page.child(TemperatureChart::element(
-                    &self.temperature,
-                    !config.chart.shown,
-                ))
-            })
-            .when(config.core_bars, |page| {
-                page.child(
-                    self.cores.clone().cached(
-                        style()
-                            .flex_none()
-                            .h(CoreBars::height(core_count, size.width)),
-                    ),
-                )
-            })
+            .child(Self::tabs(config.tab));
+        match config.tab {
+            CpuTab::Overview => page
+                .child(Self::toggles(config, has_temperature, has_sleep))
+                .when(config.chart.shown, |page| {
+                    page.child(
+                        self.chart
+                            .clone()
+                            .cached(style().flex_1().min_h(chart_height)),
+                    )
+                })
+                .when(config.temperature && has_temperature, |page| {
+                    page.child(TemperatureChart::element(
+                        &self.temperature,
+                        !config.chart.shown,
+                    ))
+                })
+                .when(config.core_bars, |page| {
+                    page.child(
+                        self.cores.clone().cached(
+                            style()
+                                .flex_none()
+                                .h(CoreBars::height(core_count, size.width)),
+                        ),
+                    )
+                }),
+            CpuTab::Hardware => page.child(hardware_detail::cpu_hardware(
+                snapshot.as_deref(),
+                size.width,
+                cx,
+            )),
+        }
+    }
+
+    fn tabs(tab: CpuTab) -> Div {
+        let selected = CpuTab::ALL.iter().position(|other| *other == tab);
+        hardware_detail::tabs_bar(
+            "cpu-tabs",
+            "cpu-tabs",
+            CpuTab::ALL.map(CpuTab::label),
+            selected.unwrap_or_default(),
+            |index, _, cx| {
+                AppConfig::update(cx, |app| app.cpu.tab = CpuTab::ALL[index]);
+            },
+        )
     }
 
     fn toggles(config: CpuConfig, has_temperature: bool, has_sleep: bool) -> impl IntoElement {
@@ -560,7 +594,7 @@ mod tests {
         cx.update(|_, cx| hub.deliver_next(&wakes, cx));
         for (width, rows) in [(1200., 2.), (800., 2.), (500., 4.), (300., 8.)] {
             // Tall enough not to scroll.
-            cx.simulate_resize(size(px(width), px(1200.)));
+            cx.simulate_resize(size(px(width), px(1300.)));
             cx.run_until_parked();
             let page = cx.debug_bounds("cpu-page").unwrap();
             let cores = cx.debug_bounds("cores").unwrap();
@@ -595,6 +629,7 @@ mod tests {
         let (_hub, _engine, _wakes) = cx.update(fake_app);
         let page = cx.update(|cx| cx.new(CpuPage::new));
         let config = CpuConfig {
+            tab: CpuTab::Overview,
             chart: ChartConfig {
                 shown: true,
                 dots: false,
@@ -710,5 +745,17 @@ mod tests {
         assert_eq!(CoreBars::height(16, wide), px(156.));
         assert_eq!(CoreBars::height(4, px(280.)), px(72.));
         assert_eq!(CoreBars::height(2, px(100.)), px(72.));
+    }
+
+    #[gpui::test]
+    fn the_hardware_tab_shows_cpu_details(cx: &mut TestAppContext) {
+        let (hub, _engine, wakes) = cx.update(fake_app);
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.update(|_, cx| hub.deliver_next(&wakes, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("cpu-hardware").is_none());
+        cx.update(|_, cx| AppConfig::update(cx, |app| app.cpu.tab = CpuTab::Hardware));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("cpu-hardware").is_some());
     }
 }

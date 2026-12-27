@@ -1,13 +1,12 @@
 //! What can be done to a process.
 
-use std::{process, sync::Arc};
-
 use gpui::{ElementId, SharedString};
-use monitor_core::{ProcessInfo, ProcessListSnapshot, ProcessState, process_tree};
-use monitor_linux::{ProcessAction, Reach, control_process};
+use monitor_core::{
+    Control, ProcessAction, ProcessInfo, ProcessListSnapshot, ProcessState, Reach, process_tree,
+};
 
 use super::control_menu::{Command, ControlMenu, Controlled, infinitive, verb};
-use crate::config::AppConfig;
+use crate::{config::AppConfig, platform::own_pid};
 
 pub type ProcessMenu = ControlMenu<ProcessInfo>;
 
@@ -65,7 +64,12 @@ impl Controlled for ProcessInfo {
                         (ProcessAction::Resume, _) | (ProcessAction::End, Reach::Process)
                     ),
                     starts_group: (action, reach) == (ProcessAction::End, Reach::Tree),
-                    work: Arc::new(move || control_process(pid, start_time, reach, action)),
+                    control: Control::Process {
+                        pid,
+                        start_time,
+                        reach,
+                        action,
+                    },
                 }
             })
             .collect()
@@ -81,7 +85,7 @@ fn available(process: &ProcessInfo, tree_size: usize) -> Vec<(ProcessAction, Rea
         ProcessState::Zombie => Vec::new(),
         ProcessState::Stopped => vec![one(Resume), one(End), one(Kill)],
         // This app could not resume itself.
-        _ if process.pid == process::id() => vec![one(End), one(Kill)],
+        _ if Some(process.pid) == own_pid() => vec![one(End), one(Kill)],
         _ => vec![one(Pause), one(End), one(Kill)],
     };
     if tree_size > 1 {
@@ -111,6 +115,8 @@ fn explain(action: ProcessAction, reach: Reach) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::process;
+
     use super::*;
 
     fn labels(pid: u32, state: ProcessState, tree_size: usize) -> Vec<String> {

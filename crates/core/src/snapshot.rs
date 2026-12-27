@@ -8,13 +8,48 @@ use crate::{
 };
 
 /// What the CPU is. Unlike the rest of [`CpuSnapshot`], it is read only once.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpuInfo {
     pub model: Option<String>,
     /// Physical cores.
     pub cores: u32,
     /// Logical cores, which are the ones usage is measured for.
     pub threads: u32,
+    /// Normalized brand name, such as "AMD" or "Intel".
+    pub vendor: Option<String>,
+    /// Raw vendor identifier from the processor, such as "AuthenticAMD".
+    pub vendor_id: Option<String>,
+    /// Such as "x86_64" or "aarch64".
+    pub architecture: Option<String>,
+    /// Number of physical CPU sockets/packages.
+    pub packages: Option<u32>,
+    pub family: Option<u32>,
+    pub model_id: Option<u32>,
+    pub stepping: Option<u32>,
+    pub microcode: Option<String>,
+    pub min_mhz: Option<u32>,
+    pub base_mhz: Option<u32>,
+    pub max_mhz: Option<u32>,
+    pub scaling_driver: Option<String>,
+    /// Such as "AMD-V (SVM)" or "Intel VT-x (VMX)".
+    pub virtualization: Option<String>,
+    /// Physical and virtual address widths in bits.
+    pub address_bits: Option<(u32, u32)>,
+    pub caches: Vec<CpuCache>,
+    /// Notable instruction set extensions supported by the processor.
+    pub extensions: Vec<String>,
+}
+
+/// One level/type of CPU cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CpuCache {
+    pub level: u32,
+    /// Such as "Data", "Instruction", or "Unified".
+    pub kind: String,
+    /// Size of a single instance, in bytes.
+    pub size: u64,
+    /// How many instances of this cache exist across the CPU.
+    pub instances: u32,
 }
 
 /// Readings a machine may not offer, such as inside most virtual machines.
@@ -114,7 +149,11 @@ impl CoreUsage {
 pub struct MemoryInfo {
     /// Slots for modules, whether they hold one or not. `None` if the machine does not say.
     pub slots: Option<u32>,
+    /// Maximum capacity the memory controller/board supports, in bytes.
+    pub max_capacity: Option<u64>,
     pub modules: Vec<MemoryModule>,
+    /// Every physical slot reported by firmware, populated or empty.
+    pub slot_details: Vec<MemorySlot>,
 }
 
 impl MemoryInfo {
@@ -123,9 +162,45 @@ impl MemoryInfo {
         let sum = self.modules.iter().map(|module| module.size).sum();
         (!self.modules.is_empty()).then_some(sum)
     }
+
+    /// Physical slots when available, or synthesized slots from `modules` and `slots` for older
+    /// recordings.
+    pub fn effective_slots(&self) -> Vec<MemorySlot> {
+        if !self.slot_details.is_empty() {
+            return self.slot_details.clone();
+        }
+        let total = self
+            .slots
+            .unwrap_or(self.modules.len() as u32)
+            .max(self.modules.len() as u32);
+        (0..total)
+            .map(|index| {
+                let module = self.modules.get(index as usize).cloned();
+                MemorySlot {
+                    index,
+                    locator: None,
+                    bank_locator: None,
+                    form_factor: module
+                        .as_ref()
+                        .and_then(|module| module.form_factor.clone()),
+                    module,
+                }
+            })
+            .collect()
+    }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// One physical memory slot on the motherboard, populated or empty.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MemorySlot {
+    pub index: u32,
+    pub locator: Option<String>,
+    pub bank_locator: Option<String>,
+    pub form_factor: Option<String>,
+    pub module: Option<MemoryModule>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MemoryModule {
     /// In bytes.
     pub size: u64,
@@ -133,8 +208,18 @@ pub struct MemoryModule {
     pub kind: Option<String>,
     /// The speed it runs at in MT/s, which is twice its clock in MHz.
     pub speed: Option<u32>,
+    /// The maximum rated speed reported by firmware, in MT/s.
+    pub max_speed: Option<u32>,
     pub brand: Option<String>,
     pub part: Option<String>,
+    pub serial: Option<String>,
+    pub form_factor: Option<String>,
+    pub type_detail: Option<String>,
+    pub rank: Option<u32>,
+    pub data_width: Option<u32>,
+    pub total_width: Option<u32>,
+    /// Configured or XMP/JEDEC voltage in millivolts.
+    pub voltage_mv: Option<u32>,
     /// What the module is rated for at this speed. The ones in use can only be read as root.
     pub timings: Option<MemoryTimings>,
 }
@@ -422,6 +507,18 @@ pub struct GpuInfo {
     pub address: String,
     /// Whether it is part of the CPU. `None` if unknown.
     pub integrated: Option<bool>,
+    /// Normalized brand name, such as "AMD", "NVIDIA", or "Intel".
+    pub brand: Option<String>,
+    /// Kernel driver name, such as "amdgpu" or "nvidia".
+    pub driver: Option<String>,
+    pub vendor_id: Option<u32>,
+    pub device_id: Option<u32>,
+    pub subsystem_vendor_id: Option<u32>,
+    pub subsystem_device_id: Option<u32>,
+    pub subsystem_vendor: Option<String>,
+    pub revision: Option<u32>,
+    pub vbios: Option<String>,
+    pub boot_vga: Option<bool>,
 }
 
 /// What a graphics card reports. How much of it is known depends on its brand and driver.
@@ -438,6 +535,7 @@ pub struct GpuReadings {
     pub shared: Option<GpuMemory>,
     pub clocks: GpuClocks,
     pub temperature_celsius: Option<f32>,
+    pub power_watts: Option<f32>,
 }
 
 impl GpuReadings {
@@ -982,6 +1080,17 @@ pub struct SystemInfo {
     /// Who made the machine and what they call it. For one built from parts, it is the motherboard.
     pub model: Option<String>,
     pub board: Option<String>,
+    pub board_vendor: Option<String>,
+    pub board_model: Option<String>,
+    pub board_version: Option<String>,
+    pub sys_vendor: Option<String>,
+    pub product_name: Option<String>,
+    pub product_version: Option<String>,
+    pub product_family: Option<String>,
+    pub chassis_vendor: Option<String>,
+    pub chassis_version: Option<String>,
+    pub chipset: Option<String>,
+    pub pci_devices_count: Option<u32>,
     pub firmware: FirmwareInfo,
 }
 
@@ -990,6 +1099,7 @@ pub struct SystemInfo {
 pub struct FirmwareInfo {
     pub vendor: Option<String>,
     pub version: Option<String>,
+    pub release: Option<String>,
     /// Such as "2023-10-16".
     pub date: Option<String>,
     pub uefi: bool,

@@ -110,6 +110,8 @@ fn connection_banner(cx: &App) -> Option<Div> {
     }
     let (label, bg, fg, action) = match state {
         ConnectionState::Connected => return None,
+        // It only takes a moment, and nothing has to be done for it.
+        ConnectionState::Connecting if server.is_local => return None,
         ConnectionState::Connecting => (
             format!("Connecting to {}…", server.name),
             scheme.tertiary_container,
@@ -156,7 +158,11 @@ fn connection_banner(cx: &App) -> Option<Div> {
             format!("Disconnected from {}: {reason}", server.name),
             scheme.error_container,
             scheme.on_error_container,
-            BannerAction::Reconnect,
+            // The agent of this machine comes with the app.
+            match server.is_local {
+                true => BannerAction::Retry,
+                false => BannerAction::Reconnect,
+            },
         ),
     };
     Some(
@@ -644,9 +650,16 @@ mod tests {
 
     #[gpui::test]
     fn needs_install_banner_shows_install_agent_button(cx: &mut TestAppContext) {
-        let (hub, _engine, _wakes) = cx.update(fake_app);
+        let _app = cx.update(fake_app);
+        cx.update(|cx| {
+            AppConfig::update(cx, |app| {
+                app.servers.selected = app.servers.add(String::new(), "one@test".into());
+            });
+        });
         let (_root, cx) = cx.add_window_view(RootView::new);
         cx.run_until_parked();
+        let hub = cx.update(|_, cx| cx.global::<Hub>().clone());
+        assert!(hub.is_read_only(), "it is of the server");
         assert!(cx.debug_bounds("install-agent").is_none());
 
         cx.update(|_, cx| {
@@ -671,6 +684,22 @@ mod tests {
         cx.update(|_, cx| {
             hub.set_connection(ConnectionState::Reconnecting("oops".into()), cx);
         });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("retry-now").is_some());
+        assert!(cx.debug_bounds("reinstall-agent").is_none());
+    }
+
+    /// In a sandbox, it has an agent too, but one that comes with the app.
+    #[gpui::test]
+    fn there_is_nothing_to_install_on_this_machine(cx: &mut TestAppContext) {
+        let (hub, _engine, _wakes) = cx.update(fake_app);
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.update(|_, cx| hub.set_connection(ConnectionState::Connecting, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connection-banner").is_none());
+
+        let lost = ConnectionState::Disconnected("oops".into());
+        cx.update(|_, cx| hub.set_connection(lost, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("retry-now").is_some());
         assert!(cx.debug_bounds("reinstall-agent").is_none());

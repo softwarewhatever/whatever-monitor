@@ -8,47 +8,18 @@ use std::{
 };
 
 use libc::c_int;
-use monitor_core::{FailureCause, process_tree};
+use monitor_core::{ControlFailure, FailureCause, ProcessAction, Reach, process_tree};
 
 use crate::process::{list_pids, read_stat};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessAction {
-    /// Asks it to close, which it may do in its own time or refuse.
-    End,
-    /// Ends it at once. It cannot save anything.
-    Kill,
-    Pause,
-    Resume,
-}
-
-impl ProcessAction {
-    fn signals(self) -> &'static [c_int] {
-        match self {
-            // While paused, it would not notice that it was asked.
-            Self::End => &[libc::SIGTERM, libc::SIGCONT],
-            Self::Kill => &[libc::SIGKILL],
-            Self::Pause => &[libc::SIGSTOP],
-            Self::Resume => &[libc::SIGCONT],
-        }
+fn signals(action: ProcessAction) -> &'static [c_int] {
+    match action {
+        // While paused, it would not notice that it was asked.
+        ProcessAction::End => &[libc::SIGTERM, libc::SIGCONT],
+        ProcessAction::Kill => &[libc::SIGKILL],
+        ProcessAction::Pause => &[libc::SIGSTOP],
+        ProcessAction::Resume => &[libc::SIGCONT],
     }
-}
-
-/// Whom an action is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reach {
-    Process,
-    /// Also everything it started, directly or not.
-    Tree,
-}
-
-/// Some or all of the processes were left as they were.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ControlFailure {
-    pub failed: usize,
-    pub total: usize,
-    /// Of the first one.
-    pub cause: FailureCause,
 }
 
 /// Acts on the process with this PID, but only if it is still the one that started at `start_time`.
@@ -64,11 +35,7 @@ pub fn control_process(
     let mut targets = match reach {
         Reach::Process => vec![(pid, start_time)],
         // As it is now: it may have started more since the last snapshot.
-        Reach::Tree => find_tree(pid, start_time).map_err(|cause| ControlFailure {
-            failed: 1,
-            total: 1,
-            cause,
-        })?,
+        Reach::Tree => find_tree(pid, start_time).map_err(ControlFailure::of_one)?,
     };
     // If this app is in the tree, the others must not outlive it.
     targets.sort_by_key(|(pid, _)| *pid == process::id());
@@ -76,7 +43,7 @@ pub fn control_process(
     let total = targets.len();
     let mut causes = targets
         .into_iter()
-        .filter_map(|(pid, start_time)| send(pid, start_time, action.signals()).err());
+        .filter_map(|(pid, start_time)| send(pid, start_time, signals(action)).err());
     match causes.next() {
         None => Ok(()),
         Some(cause) => Err(ControlFailure {

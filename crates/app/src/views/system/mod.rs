@@ -11,7 +11,7 @@ use gpui::{
     App, Context, Div, Entity, IntoElement, Pixels, Render, SharedString, Size, StyleRefinement,
     Subscription, Window, div, prelude::*, px,
 };
-use monitor_core::SystemSnapshot;
+use monitor_core::{CpuSnapshot, GpuSnapshot, MemorySnapshot, SystemSnapshot};
 use monitor_design::{
     Connected, Emblem, EmblemState, SEAM, ShapeName, Theme, TypeScaleExt, last_span, type_scale,
 };
@@ -19,13 +19,27 @@ use monitor_design::{
 use self::{
     hardware::Hardware, network::Network, overview::Overview, storage::Storage, usage::Usage,
 };
-use super::page::{Heading, adaptive, toggle, toggles};
+use super::{
+    hardware_detail,
+    page::{Heading, adaptive, toggle, toggles},
+};
 use crate::{
-    config::{AppConfig, SystemConfig},
+    config::{AppConfig, SystemConfig, SystemTab},
     format,
     hub::{Hub, TopicSubscription},
     layout::Page,
 };
+
+impl SystemTab {
+    const ALL: [Self; 2] = [Self::Overview, Self::Motherboard];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Motherboard => "Motherboard",
+        }
+    }
+}
 
 /// Lays out the sections. The gauges animate for a while after every sample, so each section is a
 /// cached view: the others are not rebuilt meanwhile. One that is hidden does not exist, so that its
@@ -37,7 +51,15 @@ pub struct SystemPage {
     hardware: Option<Entity<Hardware>>,
     storage: Option<Entity<Storage>>,
     network: Option<Entity<Network>>,
+    /// Only while the Motherboard tab is open.
+    motherboard: Option<MotherboardTopics>,
     _config: Subscription,
+}
+
+struct MotherboardTopics {
+    cpu: TopicSubscription<CpuSnapshot>,
+    memory: TopicSubscription<MemorySnapshot>,
+    gpus: TopicSubscription<GpuSnapshot>,
 }
 
 /// A part of the page that can be hidden.
@@ -69,6 +91,7 @@ impl SystemPage {
             hardware: None,
             storage: None,
             network: None,
+            motherboard: None,
             _config: cx.observe_global::<AppConfig>(|this, cx| {
                 this.follow_config(cx);
                 cx.notify();
@@ -80,21 +103,33 @@ impl SystemPage {
 
     fn follow_config(&mut self, cx: &mut Context<Self>) {
         let config = cx.global::<AppConfig>().system;
-        keep(&mut self.overview, config.overview, cx);
-        keep(&mut self.usage, config.usage, cx);
-        keep(&mut self.hardware, config.hardware, cx);
-        keep(&mut self.storage, config.storage, cx);
-        keep(&mut self.network, config.network, cx);
+        let is_overview = config.tab == SystemTab::Overview;
+        keep(&mut self.overview, is_overview && config.overview, cx);
+        keep(&mut self.usage, is_overview && config.usage, cx);
+        keep(&mut self.hardware, is_overview && config.hardware, cx);
+        keep(&mut self.storage, is_overview && config.storage, cx);
+        keep(&mut self.network, is_overview && config.network, cx);
+        if is_overview {
+            self.motherboard = None;
+        } else if self.motherboard.is_none() {
+            let hub = cx.global::<Hub>().clone();
+            self.motherboard = Some(MotherboardTopics {
+                cpu: hub.subscribe(cx),
+                memory: hub.subscribe(cx),
+                gpus: hub.subscribe(cx),
+            });
+        }
     }
 
     fn content(&mut self, size: Size<Pixels>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let config = cx.global::<AppConfig>().system;
         let system = self.system.latest(cx);
         let summary = match &system {
             Some(system) => summary(system),
             None => "No data".into(),
         };
         let width = size.width;
-        div()
+        let page = div()
             .id("system")
             .debug_selector(|| "system-page".into())
             .size_full()
@@ -111,12 +146,45 @@ impl SystemPage {
                 }
                 .element(width, cx),
             )
-            .child(Self::toggles(cx.global::<AppConfig>().system))
-            .children(section(self.overview.as_ref(), width, cx))
-            .children(section(self.usage.as_ref(), width, cx))
-            .children(section(self.hardware.as_ref(), width, cx))
-            .children(section(self.storage.as_ref(), width, cx))
-            .children(section(self.network.as_ref(), width, cx))
+            .child(Self::tabs(config.tab));
+        match config.tab {
+            SystemTab::Overview => page
+                .child(Self::toggles(config))
+                .children(section(self.overview.as_ref(), width, cx))
+                .children(section(self.usage.as_ref(), width, cx))
+                .children(section(self.hardware.as_ref(), width, cx))
+                .children(section(self.storage.as_ref(), width, cx))
+                .children(section(self.network.as_ref(), width, cx)),
+            SystemTab::Motherboard => {
+                let cpu = self.motherboard.as_ref().and_then(|mb| mb.cpu.latest(cx));
+                let memory = self
+                    .motherboard
+                    .as_ref()
+                    .and_then(|mb| mb.memory.latest(cx));
+                let gpus = self.motherboard.as_ref().and_then(|mb| mb.gpus.latest(cx));
+                page.child(hardware_detail::motherboard_hardware(
+                    system.as_deref(),
+                    cpu.as_deref(),
+                    memory.as_deref(),
+                    gpus.as_deref(),
+                    width,
+                    cx,
+                ))
+            }
+        }
+    }
+
+    fn tabs(tab: SystemTab) -> Div {
+        let selected = SystemTab::ALL.iter().position(|other| *other == tab);
+        hardware_detail::tabs_bar(
+            "system-tabs",
+            "system-tabs",
+            SystemTab::ALL.map(SystemTab::label),
+            selected.unwrap_or_default(),
+            |index, _, cx| {
+                AppConfig::update(cx, |app| app.system.tab = SystemTab::ALL[index]);
+            },
+        )
     }
 
     fn toggles(config: SystemConfig) -> Div {
@@ -240,7 +308,7 @@ impl Tiles {
         self.height * rows as f32 + SEAM * (rows - 1) as f32
     }
 
-    fn grid(self, tiles: impl IntoIterator<Item = Div>, cx: &App) -> Div {
+    fn grid<T: Styled + IntoElement>(self, tiles: impl IntoIterator<Item = T>, cx: &App) -> Div {
         let Self {
             count,
             columns,
