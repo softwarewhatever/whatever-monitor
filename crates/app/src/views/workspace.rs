@@ -8,10 +8,12 @@ use super::page::adaptive;
 use crate::{
     config::AppConfig,
     layout::{Layout, Page},
+    servers,
 };
 
 /// The pages of the config's [`Layout`]. Only those exist, so closing one ends its subscriptions.
 pub struct Workspace {
+    server_id: String,
     panes: Vec<Pane>,
     /// The split while it is being dragged. The config gets it at the end, not on every move.
     dragged_split: Option<f32>,
@@ -31,6 +33,7 @@ impl Workspace {
 
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut this = Self {
+            server_id: cx.global::<AppConfig>().servers.selected.clone(),
             panes: Vec::new(),
             dragged_split: None,
             _config: cx.observe_global::<AppConfig>(Self::follow_config),
@@ -39,15 +42,37 @@ impl Workspace {
         this
     }
 
-    /// Keeps the views of pages that are still shown, so they do not lose their place.
+    /// Keeps the views of pages that are still shown on the same server, so they do not lose their
+    /// place. When switching servers, rebuilds them against the new `Hub`, except those that are about
+    /// all servers.
     fn follow_config(&mut self, cx: &mut Context<Self>) {
-        let layout = cx.global::<AppConfig>().layout;
-        if layout.pages().eq(self.panes.iter().map(|pane| pane.page)) {
+        let config = cx.global::<AppConfig>();
+        let selected_server = config.servers.selected.clone();
+        let available = servers::available_pages(cx);
+        let mut wanted: Vec<Page> = config
+            .layout
+            .pages()
+            .filter(|page| page.is_global() || available.contains(page))
+            .collect();
+        if wanted.is_empty()
+            && let Some(&first) = available.first()
+        {
+            wanted.push(first);
+        }
+        let server_changed = self.server_id != selected_server;
+        if !server_changed
+            && wanted
+                .iter()
+                .copied()
+                .eq(self.panes.iter().map(|pane| pane.page))
+        {
             return;
         }
+        self.server_id = selected_server;
         let mut previous = std::mem::take(&mut self.panes);
-        self.panes = layout
-            .pages()
+        previous.retain(|pane| !server_changed || pane.page.is_global());
+        self.panes = wanted
+            .into_iter()
             .map(
                 |page| match previous.iter().position(|pane| pane.page == page) {
                     Some(index) => previous.swap_remove(index),

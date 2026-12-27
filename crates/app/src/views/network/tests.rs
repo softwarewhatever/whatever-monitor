@@ -1,8 +1,9 @@
 use gpui::{TestAppContext, VisualTestContext, px, size};
-use monitor_core::{Timestamp, TrafficHistorySnapshot, TrafficSpan, WakeReceiver};
+use monitor_core::{Timestamp, TrafficHistorySnapshot, TrafficSpan};
 
 use super::*;
 use crate::{
+    backend::EventReceiver,
     time_machine::TimeMachine,
     views::{
         RootView,
@@ -15,9 +16,9 @@ fn show_page(cx: &mut TestAppContext) {
 }
 
 /// The page needs both of its topics.
-fn deliver(hub: &Hub, wakes: &WakeReceiver, cx: &mut VisualTestContext) {
+fn deliver(hub: &Hub, events: &EventReceiver, cx: &mut VisualTestContext) {
     for _ in 0..2 {
-        cx.update(|_, cx| hub.deliver_next(wakes, cx));
+        cx.update(|_, cx| hub.deliver_next(events, cx));
     }
     cx.simulate_resize(size(px(900.), px(1600.)));
     cx.run_until_parked();

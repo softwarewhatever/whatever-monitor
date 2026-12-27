@@ -1,18 +1,23 @@
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, Pixels, Render, SharedString, Size, Subscription,
-    Window, div, prelude::*, px, transparent_black,
+    AnyElement, Context, Entity, Hsla, IntoElement, Pixels, Render, SharedString, Size,
+    Subscription, Window, div, prelude::*, px, transparent_black,
 };
-use monitor_design::{Icon, Series, Theme, Track, TypeScaleExt, corner, series_color, type_scale};
+use monitor_core::{ExternalSourcesSnapshot, Recordable};
+use monitor_design::{
+    Icon, Series, Status, Theme, Track, TypeScaleExt, corner, series_color, type_scale,
+};
 
 use super::{picker::ReadingPicker, sources::Sources};
 use crate::{
-    board::{Block, Scale},
+    board::{Block, Reading, Scale},
     config::{AppConfig, ChartConfig},
-    format,
+    servers::ServerManager,
     views::{
-        chart::{Axes, Legend, overlaid_chart},
+        chart::{Axes, Legend, Measured, PADDING, overlaid_chart},
         disks::DiskTemperature,
         page::adaptive,
+        source_chart::plot,
+        status::{status, status_chart},
         temperature::TemperatureSource,
     },
 };
@@ -25,15 +30,19 @@ pub struct BlockChart {
     sources: Sources,
     picker: Entity<ReadingPicker>,
     _config: Subscription,
+    /// Another machine may come within reach.
+    _servers: Subscription,
 }
 
 impl BlockChart {
     pub fn new(block: u32, picker: Entity<ReadingPicker>, cx: &mut Context<Self>) -> Self {
+        let servers = ServerManager::global(cx);
         let mut this = Self {
             block,
             sources: Sources::default(),
             picker,
             _config: cx.observe_global::<AppConfig>(Self::follow_config),
+            _servers: cx.observe(&servers, |this, _, cx| this.follow_config(cx)),
         };
         this.follow_config(cx);
         this
@@ -67,9 +76,49 @@ impl BlockChart {
                 });
             })
             .child(match block.cloned() {
+                Some(block) if block.scale() == Some(Scale::Status) => {
+                    self.statuses(&block, size, cx)
+                }
                 Some(block) => self.chart(&block, size, config, cx),
                 None => invitation(cx),
             })
+            .into_any_element()
+    }
+
+    /// What is up or down. As lines, those of several would lie on each other.
+    fn statuses(&self, block: &Block, size: Size<Pixels>, cx: &Context<Self>) -> AnyElement {
+        let names = self.sources.names_apart(block, cx);
+        let lines: Vec<_> = block
+            .lines()
+            .iter()
+            .map(|line| (line, self.sources.measured(line, cx)))
+            .collect();
+        let seconds = lines
+            .iter()
+            .filter_map(|(_, past)| Some(past.as_ref()?.seconds));
+        // Until something is known, whatever it will be.
+        let recorded = ExternalSourcesSnapshot::RECORD_EVERY.as_secs() as usize;
+        let seconds = seconds.max().unwrap_or(recorded);
+        let statuses = lines
+            .into_iter()
+            .zip(names)
+            .map(|((line, past), (place, name))| {
+                let past = past.map(|past| past.lowest_every(seconds));
+                let id = format!("{} {:?}", line.machine, line.reading);
+                let value = self.sources.value(line, cx);
+                Status {
+                    place,
+                    ..status(id, name, value, past.as_ref())
+                }
+            });
+        let inner = size.map(|side| side - PADDING * 2.);
+        div()
+            .size_full()
+            .p(PADDING)
+            .rounded(corner::L)
+            .overflow_hidden()
+            .bg(Theme::of(cx).surface_container)
+            .child(status_chart(statuses.collect(), inner, seconds))
             .into_any_element()
     }
 
@@ -83,32 +132,17 @@ impl BlockChart {
         let scale = block.scale().unwrap_or(Scale::Percent);
         // Alone, a line needs no color of its own and follows the theme, as on the other pages.
         let is_alone = block.lines().len() == 1;
-        let mut tracks: Vec<(&'static str, u64, Vec<Series>)> = Vec::new();
+        let mut lines = Vec::new();
         let mut names = Vec::new();
-        for line in block.lines() {
+        for (line, name) in block.lines().iter().zip(self.sources.names(block, cx)) {
             let color = if is_alone {
                 Theme::of(cx).primary
             } else {
                 series_color(line.color, cx)
             };
-            let measured = self.sources.measured(&line.reading, cx);
-            let latest = measured.as_ref().and_then(|measured| measured.latest());
-            let latest = match scale {
-                Scale::Percent => format::percent(latest, 0),
-                Scale::Celsius | Scale::DiskCelsius => format::celsius(latest),
-            };
-            names.push((self.sources.name(&line.reading, cx), latest, color));
-
-            let Some(measured) = measured else { continue };
-            let series = if is_alone {
-                Series::area(measured.samples, color)
-            } else {
-                Series::line(measured.samples, color)
-            };
-            match tracks.iter_mut().find(|(name, ..)| *name == measured.track) {
-                Some((.., lines)) => lines.push(series),
-                None => tracks.push((measured.track, measured.end, vec![series])),
-            }
+            names.push((name, self.sources.latest(line, cx), color));
+            let measured = self.sources.measured(line, cx);
+            lines.extend(measured.map(|measured| (measured, color)));
         }
 
         let fitting = Legend::fitting(names.len(), size);
@@ -118,17 +152,48 @@ impl BlockChart {
             names.truncate(kept);
             names.push((more, SharedString::default(), transparent_black()));
         }
-        let tracks = tracks
-            .into_iter()
-            .map(|(name, end, series)| Track::new(name, series, end));
-        let axes = match scale {
-            Scale::Percent => Axes::PERCENT,
-            Scale::Celsius => Axes::CELSIUS,
-            Scale::DiskCelsius => DiskTemperature::AXES,
+        let (tracks, axes) = match scale {
+            // It has no axis: see `statuses`.
+            Scale::Percent | Scale::Status => (tracks(lines, is_alone), Axes::PERCENT),
+            Scale::Celsius => (tracks(lines, is_alone), Axes::CELSIUS),
+            Scale::DiskCelsius => (tracks(lines, is_alone), DiskTemperature::AXES),
+            Scale::Amount { unit, .. } => {
+                plot(lines, has_several_metrics(block), unit.map(Into::into))
+            }
         };
         let legend = Legend::render(names, size.width, cx);
-        overlaid_chart(tracks.collect(), Some(legend), config, axes, cx).into_any_element()
+        overlaid_chart(tracks, Some(legend), config, axes, cx).into_any_element()
     }
+}
+
+/// Of lines that go from 0 to 100.
+fn tracks(lines: Vec<(Measured, Hsla)>, is_alone: bool) -> Vec<Track> {
+    let mut tracks: Vec<(SharedString, u64, Vec<Series>)> = Vec::new();
+    for (line, color) in lines {
+        let series = if is_alone {
+            Series::area(line.samples, color)
+        } else {
+            Series::line(line.samples, color)
+        };
+        match tracks.iter_mut().find(|(name, ..)| *name == line.track) {
+            Some((.., lines)) => lines.push(series),
+            None => tracks.push((line.track, line.end, vec![series])),
+        }
+    }
+    tracks
+        .into_iter()
+        .map(|(name, end, series)| Track::new(name, series, end))
+        .collect()
+}
+
+/// Whether the lines, all of sources, may have nothing in common but their unit.
+fn has_several_metrics(block: &Block) -> bool {
+    let mut metrics = block.lines().iter().map(|line| match &line.reading {
+        Reading::Source { metric, .. } => Some(metric),
+        _ => None,
+    });
+    let first = metrics.next();
+    metrics.any(|metric| Some(metric) != first)
 }
 
 /// What an empty block shows.

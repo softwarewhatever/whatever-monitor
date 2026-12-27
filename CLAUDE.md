@@ -84,7 +84,9 @@ The app shows either now or one past moment, and every new feature must support 
 Each topic has its own page, and the window shows one or two of them (`Layout`).
 
 1. Add it to `Page` in `app/src/layout.rs`, and its label, icon, shape and view in `app/src/views/page.rs`.
-   The navigation rail, its split menu and the workspace then include it.
+   The navigation rail, its split menu and the workspace then include it. A page about one machine
+   goes in `Page::OF_MACHINE`; one about all of them in `Page::GLOBAL`, which is above the machines
+   and stays the same whichever is selected.
 2. Give it a config struct in `AppConfig` for what can be hidden, with a `toggle` for each part.
 3. Render through `adaptive`, which gives the page's size: in a split it can be as narrow as 270 px.
    Never decide a page's layout from the window's size.
@@ -94,6 +96,16 @@ Each topic has its own page, and the window shows one or two of them (`Layout`).
    what is chosen is a `Selection` in the page's config. Never write a page's own chart menu.
 5. If it has a temperature, show it apart from the main chart, with a `TemperatureChart`
    (`app/src/views/temperature.rs`) and a `temperature` setting. Its history is a `TemperatureHistory`.
+6. What is only up or down is never a line: show it with a `StatusChart` (`app/src/views/status.rs`),
+   where down looks bad and "not known" is not down. It never shares a chart with other data.
+
+**For more than one machine**
+- A view that shows several machines follows them with `Sources` (`app/src/views/board/sources.rs`),
+  never with the `Hub` of the selected one. A `Line` says which machine it is of.
+- They go to the past together: `ServerManager` gives the `TimeMachine` those that the board shows. Keep
+  a machine within reach only while something needs it (`Reach`).
+- Say which machine something is of only if there are several, and after its own name if both may
+  not fit.
 
 ## Other rules
 

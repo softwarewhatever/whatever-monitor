@@ -3644,6 +3644,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "monitor-protocol"
+version = "0.1.0"
+dependencies = [
+ "monitor-core",
+]
+
+[[package]]
+name = "monitor-remote"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "log",
+ "monitor-core",
+ "monitor-protocol",
+ "tempfile",
+]
+
+[[package]]
+name = "monitor-sources"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+ "monitor-core",
+ "serde",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "monitor-windows"
 version = "0.1.0"
 dependencies = [
@@ -6643,6 +6673,7 @@ dependencies = [
 name = "whatever-monitor"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "directories",
  "env_logger",
  "gpui",
@@ -6654,10 +6685,29 @@ dependencies = [
  "monitor-design",
  "monitor-history",
  "monitor-linux",
+ "monitor-protocol",
+ "monitor-remote",
+ "monitor-sources",
  "monitor-windows",
  "serde",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "whatever-monitor-agent"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "env_logger",
+ "libc",
+ "log",
+ "monitor-core",
+ "monitor-history",
+ "monitor-linux",
+ "monitor-protocol",
+ "monitor-sources",
+ "tempfile",
 ]
 
 [[package]]

@@ -166,6 +166,18 @@ impl Timeline {
         T::restore(records.collect())
     }
 
+    /// The raw encoded records needed to restore `T` at `time`, covering [`Recordable::LOOKBACK`].
+    /// Reads from disk without decoding payloads.
+    pub fn raw_records<T: Recordable>(&self, time: Timestamp) -> Vec<(Timestamp, u16, Vec<u8>)> {
+        let entries = self
+            .lock()
+            .entries(T::NAME, time, max_age::<T>(), T::LOOKBACK);
+        entries
+            .into_iter()
+            .filter_map(|entry| Some((entry.time, entry.version, entry.read()?)))
+            .collect()
+    }
+
     /// When, between `from` and `to`, there is anything to restore. In order, and apart from each
     /// other. Does not read from disk, but takes a while if there are many records.
     pub fn stretches(&self, from: Timestamp, to: Timestamp) -> Vec<Stretch> {

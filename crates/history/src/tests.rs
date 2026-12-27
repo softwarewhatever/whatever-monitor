@@ -280,3 +280,24 @@ fn levels_are_the_averages_of_periods_with_records() {
     assert_eq!(start, at(1000));
     assert!((1400. ..1600.).contains(&average), "{average}");
 }
+
+#[test]
+fn raw_records_match_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let (timeline, _lock) = open(dir.path(), DAY, 100);
+    for (seconds, number) in [(10, 10), (11, 20), (12, 30)] {
+        append(&timeline, record("number", seconds, number));
+    }
+    let raw = timeline.raw_records::<Number>(at(12));
+    assert_eq!(raw.len(), 3);
+    let decoded: Vec<_> = raw
+        .into_iter()
+        .map(|(time, version, payload)| {
+            (
+                time,
+                Number::decode(version, &mut Decoder::new(&payload)).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(Number::restore(decoded), timeline.restore::<Number>(at(12)));
+}

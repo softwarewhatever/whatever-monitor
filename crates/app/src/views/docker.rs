@@ -431,11 +431,12 @@ fn nothing(text: &'static str, cx: &App) -> Div {
 #[cfg(test)]
 mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
-    use monitor_core::{Engine, Timestamp};
+    use monitor_core::Timestamp;
     use monitor_history::{Limits, Recorder};
 
     use super::*;
     use crate::{
+        backend::LocalBackend,
         hub::testing::Fixed,
         time_machine::TimeMachine,
         views::{
@@ -604,23 +605,23 @@ mod tests {
             assert!(!explain(status).0.is_empty());
             let _app = cx.update(fake_app);
             let dir = tempfile::tempdir().unwrap();
-            let (mut engine, wakes) = Engine::new();
+            let recorder = Recorder::open(dir.path().into(), Limits::default());
+            let mut builder = LocalBackend::builder(recorder);
+            builder.register(Fixed(DockerSnapshot {
+                status,
+                containers: None,
+                images: None,
+            }));
+            let (backend, events) = builder.build();
             let hub = cx.update(|cx| {
-                let recorder = Recorder::open(dir.path().into(), Limits::default());
-                let mut hub = Hub::default();
-                let docker = DockerSnapshot {
-                    status,
-                    containers: None,
-                    images: None,
-                };
-                hub.register(&mut engine, &recorder, Fixed(docker), cx);
+                let hub = Hub::new(backend, cx);
                 cx.set_global(hub.clone());
                 hub
             });
             let (_page, cx) = cx.add_window_view(|_, cx| DockerPage::new(cx));
             cx.run_until_parked();
             assert!(!shows("docker-hint", cx), "nothing is known yet");
-            cx.update(|_, cx| hub.deliver_next(&wakes, cx));
+            cx.update(|_, cx| hub.deliver_next(&events, cx));
             cx.run_until_parked();
             assert!(shows("docker-hint", cx), "{status:?}");
             assert!(!shows("toggle-Images", cx) && !shows("sort-Containers", cx));

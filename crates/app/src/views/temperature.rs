@@ -200,7 +200,7 @@ mod tests {
         let axes = disks::DiskTemperature::AXES;
         let minute = Duration::from_secs(60);
         assert_eq!(SsdSnapshot::EVERY * axes.every as u32, minute);
-        assert_eq!((axes.age)(axes.every * 4), "4 min");
+        assert_eq!((axes.age)(axes.every * 4 * axes.seconds), "4 min");
         assert!(axes.every * 4 < History::<()>::LEN);
     }
 }

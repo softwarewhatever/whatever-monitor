@@ -1,4 +1,4 @@
-use std::marker::PhantomData;
+use std::{marker::PhantomData, sync::Arc};
 
 use gpui::{
     App, Context, Div, Hsla, IntoElement, Pixels, Render, SharedString, Size, Subscription, Window,
@@ -10,7 +10,7 @@ use monitor_design::{
     corner, series_color, type_scale,
 };
 
-use super::page::adaptive;
+use super::{amount, page::adaptive};
 use crate::{
     config::{AppConfig, ChartConfig},
     format,
@@ -22,39 +22,99 @@ use crate::{
 pub const MIN_CHART_HEIGHT: Pixels = px(120.);
 
 /// Keeps the drawing out of the rounded corners, which GPUI does not clip to.
-const PADDING: Pixels = px(12.);
+pub const PADDING: Pixels = px(12.);
 const SMALL_PADDING: Pixels = px(6.);
 const SMALL_GRID_SECONDS: usize = 20;
 
+/// The recent past of one thing, wherever it was measured.
+pub struct Measured {
+    /// Lines of the same one get their samples together.
+    pub track: SharedString,
+    pub samples: Arc<[Option<f32>]>,
+    /// How many samples were ever added.
+    pub end: u64,
+    /// From one sample to the next.
+    pub seconds: usize,
+}
+
+impl Measured {
+    pub fn latest(&self) -> Option<f32> {
+        *self.samples.last()?
+    }
+
+    /// As if it was measured only every so many seconds, to share a chart with what is.
+    pub fn every(self, seconds: usize) -> Self {
+        self.gathered(seconds, |samples| *samples.last()?)
+    }
+
+    /// Like [`Self::every`], but with the lowest sample of each stretch, so that none is missed.
+    pub fn lowest_every(self, seconds: usize) -> Self {
+        self.gathered(seconds, |samples| {
+            samples.iter().flatten().copied().reduce(f32::min)
+        })
+    }
+
+    /// `pick` makes one sample of those that each new one stands for.
+    fn gathered(self, seconds: usize, pick: fn(&[Option<f32>]) -> Option<f32>) -> Self {
+        if seconds <= self.seconds {
+            return self;
+        }
+        let (own, wanted) = (self.seconds as u64, seconds as u64);
+        let end = self.end * own / wanted;
+        let first = self.end - self.samples.len() as u64;
+        let samples = (1..=end).filter_map(|slot| {
+            let count = |slot: u64| (slot * wanted).div_ceil(own);
+            let last = count(slot).checked_sub(first + 1)? as usize;
+            let start = count(slot - 1).saturating_sub(first) as usize;
+            Some(pick(&self.samples[start..=last]))
+        });
+        Self {
+            samples: samples.collect(),
+            track: self.track,
+            end,
+            seconds,
+        }
+    }
+}
+
 /// What the values of a chart are. In the chart they always go from 0 to 100.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum ValueAxis {
     /// As they are, with this unit.
     Unit(&'static str),
     /// Relative to this many bytes per second.
     Speed { top: u64 },
+    /// Relative to this much of anything else, in the unit of a metric's name.
+    Amount {
+        top: f64,
+        unit: Option<SharedString>,
+    },
 }
 
 impl ValueAxis {
-    fn label(self, value: usize) -> SharedString {
+    fn label(&self, value: usize) -> SharedString {
         match self {
             Self::Unit(unit) => format!("{value}{unit}").into(),
             Self::Speed { top } => {
-                let speed = u128::from(top) * value as u128 / 100;
+                let speed = u128::from(*top) * value as u128 / 100;
                 format!("{}/s", format::round_bytes(speed as u64)).into()
+            }
+            Self::Amount { top, unit } => {
+                amount::short(top * value as f64 / 100., unit.as_deref()).into()
             }
         }
     }
 }
 
 /// What the grid of a chart says.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Axes {
     pub values: ValueAxis,
     /// Samples between the vertical lines.
     pub every: usize,
-    /// How long ago it was, so many samples ago. Not "now": in the past, the chart ends at the moment
-    /// shown.
+    /// From one sample to the next.
+    pub seconds: usize,
+    /// How long ago so many seconds are. Not "now": in the past, the chart ends at the moment shown.
     pub age: fn(usize) -> SharedString,
 }
 
@@ -63,12 +123,15 @@ impl Axes {
     pub const PERCENT: Self = Self {
         values: ValueAxis::Unit("%"),
         every: 10,
+        seconds: 1,
         age: |seconds| format!("{seconds} s").into(),
     };
     /// What is hotter than 100 °C stays at the top.
     pub const CELSIUS: Self = Self {
         values: ValueAxis::Unit(" °C"),
-        ..Self::PERCENT
+        every: Self::PERCENT.every,
+        seconds: Self::PERCENT.seconds,
+        age: Self::PERCENT.age,
     };
 }
 
@@ -245,7 +308,7 @@ impl Legend {
         ((available / Self::MIN_COLUMN_WIDTH) as usize).clamp(1, count.max(1))
     }
 
-    fn height(count: usize, width: Pixels) -> Pixels {
+    pub fn height(count: usize, width: Pixels) -> Pixels {
         let rows = count.div_ceil(Self::columns(count, width));
         Self::LINE_HEIGHT * rows as f32 + Self::LINE_GAP * rows.saturating_sub(1) as f32
     }
@@ -314,8 +377,15 @@ pub fn overlaid_chart(
 ) -> Div {
     let scheme = Theme::of(cx);
     let grid = config.grid.then(|| {
-        let label = move |value| axes.values.label(value);
-        Grid::new(scheme.on_secondary_container, axes.every, axes.age).values(label)
+        let Axes {
+            values,
+            every,
+            seconds,
+            age,
+        } = axes;
+        let age = move |samples| age(samples * seconds);
+        let grid = Grid::new(scheme.on_secondary_container, every, age);
+        grid.values(move |value| values.label(value))
     });
     div()
         .size_full()
@@ -506,6 +576,36 @@ mod tests {
             ["0 KiB/s", "512 KiB/s", "1 MiB/s", "2 MiB/s"]
         );
         assert_eq!(ValueAxis::Unit("%").label(50), "50%");
+    }
+
+    #[test]
+    fn a_line_can_join_one_that_is_measured_less_often() {
+        let line = |end: u64| {
+            let first = end.saturating_sub(60) + 1;
+            Measured {
+                track: "line".into(),
+                samples: (first..=end).map(|sample| Some(sample as f32)).collect(),
+                end,
+                seconds: 5,
+            }
+        };
+        let joined = line(7).every(15);
+        assert_eq!((joined.end, joined.seconds), (2, 15));
+        assert_eq!(*joined.samples, [Some(3.), Some(6.)]);
+        // Each sample keeps its place while the next ones arrive.
+        assert_eq!(line(8).every(15).samples, joined.samples);
+        assert_eq!(line(9).every(15).latest(), Some(9.));
+        let long = line(100).every(15);
+        assert_eq!(long.samples.first(), Some(&Some(42.)));
+        assert_eq!(long.latest(), Some(99.));
+        assert_eq!(line(7).every(5).samples.len(), 7);
+        // Also if one is no multiple of the other.
+        assert_eq!(*line(5).every(7).samples, [Some(2.), Some(3.), Some(5.)]);
+        assert!(line(0).every(60).samples.is_empty());
+
+        // The 4 may be when something was down, so it must not be lost.
+        let lowest = line(5).lowest_every(7);
+        assert_eq!(*lowest.samples, [Some(1.), Some(3.), Some(4.)]);
     }
 
     #[test]

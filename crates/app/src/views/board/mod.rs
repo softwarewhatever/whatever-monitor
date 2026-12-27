@@ -1,5 +1,6 @@
-//! The page that starts blank: the user fills its blocks with whatever they want to see, and drags
-//! and resizes them.
+//! The page that starts blank: the user fills its blocks with whatever they want to see, of any
+//! machine, and drags and resizes them. It is the one place for all machines, so it does not depend on
+//! which one is selected.
 
 mod chart;
 mod picker;
@@ -20,10 +21,12 @@ use monitor_design::{
 use self::{chart::BlockChart, picker::ReadingPicker};
 use super::page::{Heading, adaptive, toggle, toggles};
 use crate::{
+    backend::ConnectionState,
     board::{Block, Board},
-    config::AppConfig,
+    config::{AppConfig, ServersConfig},
     format,
     layout::Page,
+    servers::ServerManager,
 };
 
 const _: () = assert!(Board::MAX_ROWS == TileBoard::MAX_ROW_SPAN);
@@ -32,22 +35,33 @@ const _: () = assert!(Board::MAX_ROWS == TileBoard::MAX_ROW_SPAN);
 /// is a cached view. Only those of the blocks exist, so removing one ends its subscriptions.
 pub struct BoardPage {
     board: Board,
+    /// Their names are in the titles.
+    servers: ServersConfig,
     /// By the IDs of their blocks.
     charts: Vec<(u32, Entity<BlockChart>)>,
     picker: Entity<ReadingPicker>,
     _config: Subscription,
+    _servers: Subscription,
 }
 
 impl BoardPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let manager = ServerManager::global(cx);
         let mut this = Self {
+            servers: cx.global::<AppConfig>().servers.clone(),
+            _servers: cx.observe(&manager, |_, _, cx| cx.notify()),
             board: cx.global::<AppConfig>().board.clone(),
             charts: Vec::new(),
             picker: cx.new(ReadingPicker::new),
             _config: cx.observe_global::<AppConfig>(|this, cx| {
-                let board = &cx.global::<AppConfig>().board;
-                if this.board != *board {
-                    this.board = board.clone();
+                let AppConfig { board, servers, .. } = cx.global::<AppConfig>();
+                let (board, servers) = (board.clone(), servers.clone());
+                if this.servers != servers {
+                    this.servers = servers;
+                    cx.notify();
+                }
+                if this.board != board {
+                    this.board = board;
                     this.follow_blocks(cx);
                     cx.notify();
                 }
@@ -71,6 +85,20 @@ impl BoardPage {
         }
     }
 
+    /// The names of the machines on the board of which nothing arrives.
+    fn unreachable(&self, cx: &Context<Self>) -> Vec<String> {
+        let manager = ServerManager::global(cx).read(cx);
+        let servers = self.servers.remote.iter();
+        let is_unreachable = |id: &str| {
+            self.board.uses(id)
+                && manager.connection_state(id, cx) != Some(ConnectionState::Connected)
+        };
+        servers
+            .filter(|server| is_unreachable(&server.id))
+            .map(|server| server.name.clone())
+            .collect()
+    }
+
     fn tile(&self, block: &Block) -> Option<Tile> {
         let id = block.id();
         let (_, chart) = self.charts.iter().find(|(other, _)| *other == id)?;
@@ -90,14 +118,25 @@ impl BoardPage {
                         AppConfig::update(cx, |app| app.board.remove(id));
                     }),
             );
-        Some(Tile::new(id, span, sources::title(block), chart).action(remove))
+        Some(Tile::new(id, span, sources::title(block, &self.servers), chart).action(remove))
     }
 
     fn content(&mut self, size: Size<Pixels>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let count = self.board.blocks().len();
         let picker = self.picker.clone();
+        let blocks = format::count(count as u32, "block", "blocks");
+        let unreachable = self.unreachable(cx);
+        let state = if unreachable.is_empty() {
+            EmblemState::Calm
+        } else {
+            EmblemState::Raised
+        };
         let details: [SharedString; 2] = [
-            format::count(count as u32, "block", "blocks"),
+            if unreachable.is_empty() {
+                blocks
+            } else {
+                format!("{blocks} · No connection to {}", unreachable.join(", ")).into()
+            },
             "Drag a block by its title, or its corner to resize it".into(),
         ];
         div()
@@ -112,7 +151,7 @@ impl BoardPage {
             .child(
                 Heading {
                     page: Page::Expressiveness,
-                    state: EmblemState::Calm,
+                    state,
                     details: details.into(),
                     value: None,
                 }

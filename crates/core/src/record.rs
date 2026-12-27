@@ -73,6 +73,11 @@ impl Encoder {
         self.0.push(value as u8);
     }
 
+    /// IEEE-754 64-bit float in little-endian bytes.
+    pub fn f64(&mut self, value: f64) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
     /// A number that is not negative, rounded to hundredths.
     pub fn hundredths(&mut self, value: f32) {
         self.integer((value * 100.).round() as u64);
@@ -133,6 +138,12 @@ impl<'a> Decoder<'a> {
         self.integer()?.try_into().ok()
     }
 
+    pub fn f64(&mut self) -> Option<f64> {
+        let (bytes, rest) = self.0.split_first_chunk::<8>()?;
+        self.0 = rest;
+        Some(f64::from_le_bytes(*bytes))
+    }
+
     pub fn hundredths(&mut self) -> Option<f32> {
         Some(self.integer()? as f32 / 100.)
     }
@@ -169,5 +180,40 @@ impl<'a> Decoder<'a> {
         let length = self.integer()?;
         // Every item takes at least a byte, so a corrupt length cannot loop for long.
         (0..length).map(|_| decode(self)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f64_round_trips() {
+        let values = [
+            0.0,
+            -0.0,
+            1.5,
+            -42.125,
+            1e-9,
+            1.234_567_890_123e12,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        let mut enc = Encoder::default();
+        for &v in &values {
+            enc.f64(v);
+        }
+        let bytes = enc.into_bytes();
+        let mut dec = Decoder::new(&bytes);
+        for &expected in &values {
+            let actual = dec.f64().unwrap();
+            if expected.is_nan() {
+                assert!(actual.is_nan());
+            } else {
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+        }
+        assert_eq!(dec.f64(), None);
     }
 }

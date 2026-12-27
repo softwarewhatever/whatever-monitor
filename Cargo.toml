@@ -12,6 +12,9 @@ monitor-core = { path = "crates/core" }
 monitor-history = { path = "crates/history" }
 monitor-linux = { path = "crates/linux" }
 monitor-design = { path = "crates/design" }
+monitor-protocol = { path = "crates/protocol" }
+monitor-remote = { path = "crates/remote" }
+monitor-sources = { path = "crates/sources" }
 monitor-windows = { path = "crates/windows" }
 
 async-channel = "2.5"

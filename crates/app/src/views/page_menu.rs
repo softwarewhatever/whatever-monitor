@@ -7,13 +7,21 @@ use monitor_design::{Menu, MenuItem, context_menu, font_family};
 use crate::{
     config::AppConfig,
     layout::{Layout, Page},
+    servers,
 };
 
 /// The menu on a page's button in the navigation rail, to split the window and undo it.
 pub struct PageMenu {
-    /// The page it is for, and where it was opened.
-    open: Option<(Page, Point<Pixels>)>,
+    open: Option<Opened>,
     focus: FocusHandle,
+}
+
+#[derive(Clone)]
+struct Opened {
+    /// The one whose page it is, unless the page is about all of them.
+    server_id: Option<SharedString>,
+    page: Page,
+    position: Point<Pixels>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,14 +36,14 @@ enum Action {
 }
 
 impl Action {
-    fn available(page: Page, layout: &Layout) -> Vec<Self> {
+    fn available(page: Page, layout: &Layout, pages: &[Page]) -> Vec<Self> {
         if !layout.shows(page) {
             let beside = |neighbor| Self::Split { neighbor, page };
             layout.pages().map(beside).collect()
         } else if layout.is_split() {
             vec![Self::ShowAlone(page), Self::Close(page)]
         } else {
-            let others = Page::ALL.into_iter().filter(|other| *other != page);
+            let others = pages.iter().copied().filter(|other| *other != page);
             let beside = |other| Self::Split {
                 neighbor: page,
                 page: other,
@@ -86,12 +94,17 @@ impl PageMenu {
 
     pub fn show(
         &mut self,
+        server_id: Option<SharedString>,
         page: Page,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open = Some((page, position));
+        self.open = Some(Opened {
+            server_id,
+            page,
+            position,
+        });
         // For the Escape key.
         self.focus.focus(window, cx);
         cx.notify();
@@ -105,8 +118,16 @@ impl PageMenu {
 
 impl Render for PageMenu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let menu = self.open.map(|(page, position)| {
-            let actions = Action::available(page, &cx.global::<AppConfig>().layout);
+        let menu = self.open.clone().map(|opened| {
+            let Opened {
+                server_id,
+                page,
+                position,
+            } = opened;
+            let of_machine = servers::available_pages(cx);
+            let mut pages = Page::ALL.to_vec();
+            pages.retain(|page| page.is_global() || of_machine.contains(page));
+            let actions = Action::available(page, &cx.global::<AppConfig>().layout, &pages);
             let menu = Menu::new(("page-menu", page as usize)).origin(Anchor::TopLeft);
             let menu = actions
                 .into_iter()
@@ -114,13 +135,20 @@ impl Render for PageMenu {
                 .fold(menu, |menu, (index, action)| {
                     let label = action.label(page);
                     let selector = format!("menu-{label}");
+                    let server_id = server_id.clone();
                     menu.item(
                         div().debug_selector(|| selector).child(
                             MenuItem::new(("action", index), label)
                                 .icon(action.icon())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.close(cx);
-                                    AppConfig::update(cx, |app| action.apply(&mut app.layout));
+                                    let server_id = server_id.clone();
+                                    AppConfig::update(cx, |app| {
+                                        if let Some(id) = server_id {
+                                            app.servers.selected = id.to_string();
+                                        }
+                                        action.apply(&mut app.layout);
+                                    });
                                 })),
                         ),
                     )
@@ -156,7 +184,7 @@ mod tests {
     #[test]
     fn offers_what_makes_sense_for_the_layout() {
         let labels = |page, layout: &Layout| -> Vec<String> {
-            let actions = Action::available(page, layout);
+            let actions = Action::available(page, layout, &Page::ALL);
             let label = |action: Action| action.label(page).to_string();
             actions.into_iter().map(label).collect()
         };
@@ -174,6 +202,7 @@ mod tests {
                 "Split view with Apps",
                 "Split view with Processes",
                 "Split view with Docker",
+                "Split view with Sources",
                 "Split view with Failures",
             ]
         );

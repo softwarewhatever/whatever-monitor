@@ -1,10 +1,13 @@
 use gpui::{TestAppContext, VisualTestContext, size};
-use monitor_core::{CpuSnapshot, NetworkSnapshot, WakeReceiver};
+use monitor_core::{CpuSnapshot, NetworkSnapshot};
 
 use super::*;
-use crate::views::{
-    RootView,
-    testing::{click, fake_app, take_renders},
+use crate::{
+    backend::EventReceiver,
+    views::{
+        RootView,
+        testing::{click, fake_app, take_renders},
+    },
 };
 
 const SECTIONS: [&str; 5] = [
@@ -24,9 +27,9 @@ fn show_page(cx: &mut TestAppContext) {
 }
 
 /// The page needs seven topics.
-fn deliver(hub: &Hub, wakes: &WakeReceiver, cx: &mut VisualTestContext) {
+fn deliver(hub: &Hub, events: &EventReceiver, cx: &mut VisualTestContext) {
     for _ in 0..7 {
-        cx.update(|_, cx| hub.deliver_next(wakes, cx));
+        cx.update(|_, cx| hub.deliver_next(events, cx));
     }
     cx.run_until_parked();
 }

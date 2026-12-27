@@ -8,6 +8,7 @@ mod history;
 mod record;
 mod recordings;
 mod snapshot;
+mod sources;
 mod topic;
 mod traffic;
 
@@ -35,6 +36,17 @@ pub use snapshot::{
     PcieLinks, Pressure, ProcessInfo, ProcessListSnapshot, ProcessState, Ssd, SsdHealth, SsdInfo,
     SsdSnapshot, SsdWarning, SystemInfo, SystemSnapshot, VideoUsage, Volume, VolumeSpace, VramKind,
     process_tree,
+};
+pub use sources::{
+    BrokenSourceFile, DEFAULT_INTERVAL_SECS, DEFAULT_MAX_SERIES, ExternalSourcesSnapshot,
+    MAX_INCLUDE_PREFIXES, MAX_INTERVAL_SECS, MAX_SERIES_PER_SOURCE, MAX_SOURCE_ID_LEN,
+    MAX_SOURCE_NAME_LEN, MAX_SOURCES, MAX_WIDGET_METRICS, MAX_WIDGET_TITLE_LEN,
+    MAX_WIDGETS_PER_SOURCE, MIN_INTERVAL_SECS, MetricKind, ParsedHttpUrl, SOURCE_HISTORY_LEN,
+    SOURCE_PRESETS, SourceFileBody, SourceHealth, SourceMetric, SourcePreset, SourceProbeResult,
+    SourceReading, SourceSpec, SourceWidget, SourcesList, StoredSource, WidgetKind, WidgetWidth,
+    find_preset, humanize_metric_name, is_loopback_host, is_status_metric, slugify_source_id,
+    split_metric_unit, synthesize_auto_widgets, validate_source, validate_source_fields,
+    validate_source_id, validate_source_url,
 };
 pub use topic::TopicHandle;
 pub use traffic::{

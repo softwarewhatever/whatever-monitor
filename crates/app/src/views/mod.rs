@@ -1,3 +1,5 @@
+mod add_server;
+mod amount;
 mod app_menu;
 mod appearance;
 mod apps;
@@ -19,41 +21,51 @@ mod picture_colors;
 mod process_menu;
 mod process_tree;
 mod processes;
+mod rename_server;
 mod root;
+mod server_menu;
 mod sidebar;
+mod source_chart;
+mod source_editor;
+mod sources;
+mod status;
 mod system;
 mod system_theme;
 mod temperature;
 mod time_bar;
+mod widget_editor;
 mod workspace;
 
 pub use root::RootView;
 
 #[cfg(test)]
 pub mod testing {
-    use std::{cell::RefCell, collections::HashMap};
+    use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
     use gpui::{App, Modifiers, VisualTestContext};
     use monitor_core::{
         AdapterKind, AdapterTraffic, AppInfo, AppListSnapshot, Battery, Chassis, CollectorFailures,
         ContainerInfo, ContainerState, CoreHistory, CoreUsage, CpuInfo, CpuSensors, CpuSnapshot,
         CpuUsage, Disk, DiskActivity, DiskConnection, DiskInfo, DiskKind, DiskMetric, DiskSnapshot,
-        DiskTraffic, Display, DockerSnapshot, DockerStatus, Engine, Failure, FailureCause, Gpu,
-        GpuClocks, GpuEngines, GpuInfo, GpuMemory, GpuMetric, GpuReadings, GpuSnapshot, ImageInfo,
-        KeeperStatus, LiveApp, LiveContainer, LiveImage, LiveProcess, LoadAverage,
-        LoadFailureSnapshot, MemoryDetails, MemorySnapshot, NetworkAdapter, NetworkAdapterInfo,
-        NetworkMetric, NetworkRates, NetworkShare, NetworkSnapshot, NetworkTotal, ProcessInfo,
-        ProcessListSnapshot, ProcessState, Ssd, SsdHealth, SsdInfo, SsdSnapshot, SystemInfo,
-        SystemSnapshot, Temperatures, Timestamp, TrafficChart, TrafficHistorySnapshot,
-        TrafficKeeper, TrafficSpan, VideoUsage, Volume, VolumeSpace, VramKind, WakeReceiver,
+        DiskTraffic, Display, DockerSnapshot, DockerStatus, ExternalSourcesSnapshot, Failure,
+        FailureCause, Gpu, GpuClocks, GpuEngines, GpuInfo, GpuMemory, GpuMetric, GpuReadings,
+        GpuSnapshot, ImageInfo, KeeperStatus, LiveApp, LiveContainer, LiveImage, LiveProcess,
+        LoadAverage, LoadFailureSnapshot, MemoryDetails, MemorySnapshot, MetricKind,
+        NetworkAdapter, NetworkAdapterInfo, NetworkMetric, NetworkRates, NetworkShare,
+        NetworkSnapshot, NetworkTotal, ProcessInfo, ProcessListSnapshot, ProcessState,
+        SourceHealth, SourceMetric, SourceReading, Ssd, SsdHealth, SsdInfo, SsdSnapshot,
+        SystemInfo, SystemSnapshot, Temperatures, Timestamp, TrafficChart, TrafficHistorySnapshot,
+        TrafficKeeper, TrafficSpan, VideoUsage, Volume, VolumeSpace, VramKind,
     };
 
     use monitor_history::{Limits, Recorder};
     use tempfile::TempDir;
 
     use crate::{
+        backend::{EventReceiver, LocalBackend},
         config::AppConfig,
         hub::{Hub, testing::Fixed},
+        servers::ServerManager,
         time_machine::TimeMachine,
     };
 
@@ -372,6 +384,82 @@ pub mod testing {
         }
     }
 
+    /// One source, whose metrics are gauges with and without labels, and a counter.
+    pub fn fake_sources() -> ExternalSourcesSnapshot {
+        let metric =
+            |name: &str, kind: MetricKind, labels: &[(&str, &str)], value: f64| SourceMetric {
+                name: name.into(),
+                help: None,
+                kind,
+                labels: labels
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+                value: Some(value),
+                rate: (kind == MetricKind::Counter).then_some(0.0),
+                history: [Some(value as f32), Some(value as f32)].into(),
+                history_end: 2,
+            };
+        ExternalSourcesSnapshot {
+            sources: vec![SourceReading {
+                id: "api".into(),
+                name: "API".into(),
+                preset: Some("custom".into()),
+                url: "http://127.0.0.1:9090/metrics".into(),
+                interval_secs: 5,
+                health: SourceHealth::Up {
+                    scraped_at: Timestamp(10_000),
+                    latency_ms: 3,
+                    truncated: false,
+                },
+                metrics: vec![
+                    metric(
+                        "dependency_up",
+                        MetricKind::Gauge,
+                        &[("name", "postgres")],
+                        1.0,
+                    ),
+                    metric(
+                        "dependency_up",
+                        MetricKind::Gauge,
+                        &[("name", "redis")],
+                        1.0,
+                    ),
+                    metric(
+                        "db_pool_connections",
+                        MetricKind::Gauge,
+                        &[("state", "active")],
+                        0.0,
+                    ),
+                    metric(
+                        "db_pool_connections",
+                        MetricKind::Gauge,
+                        &[("state", "idle")],
+                        5.0,
+                    ),
+                    metric("http_requests_in_flight", MetricKind::Gauge, &[], 2.0),
+                    metric("http_requests_total", MetricKind::Counter, &[], 42.0),
+                ],
+            }],
+        }
+    }
+
+    /// The same one while it does not answer: only its history is left.
+    pub fn fake_sources_down() -> ExternalSourcesSnapshot {
+        let mut snapshot = fake_sources();
+        for source in &mut snapshot.sources {
+            source.health = SourceHealth::Down {
+                scraped_at: Timestamp(15_000),
+                reason: "connection refused".into(),
+            };
+            for metric in &mut source.metrics {
+                metric.value = None;
+                metric.rate = None;
+            }
+        }
+        snapshot
+    }
+
     /// One container that has stopped, one that is paused and one that runs, and an image of the last
     /// two and one of none.
     pub fn fake_docker() -> DockerSnapshot {
@@ -445,13 +533,15 @@ pub mod testing {
 
     /// Sets up everything the views need, with one fixed snapshot per topic. Recording is off. Keep
     /// the engine and the folder of the recordings until the test ends.
-    pub fn fake_app(cx: &mut App) -> (Hub, (Engine, TempDir), WakeReceiver) {
+    pub fn fake_app(cx: &mut App) -> (Hub, (Arc<LocalBackend>, TempDir), EventReceiver) {
         monitor_design::init(cx);
         AppConfig::init(AppConfig::default(), cx);
         AppConfig::update(cx, |config| {
             config.history.record = false;
             // It would subscribe to more than the page being tested. It has tests of its own.
             config.expanded_sidebar = false;
+            // It would measure everything, whatever the page being tested asks for.
+            config.servers.keep_connected = false;
         });
         let dir = tempfile::tempdir().unwrap();
         let recorder = Recorder::open(dir.path().into(), Limits::default());
@@ -498,27 +588,25 @@ pub mod testing {
             })
             .collect();
 
-        let (mut engine, wakes) = Engine::new();
-        let mut hub = Hub::default();
-        hub.register(&mut engine, &recorder, Fixed(cpu), cx);
-        hub.register(&mut engine, &recorder, Fixed(fake_apps()), cx);
-        hub.register(&mut engine, &recorder, Fixed(fake_memory()), cx);
-        hub.register(&mut engine, &recorder, Fixed(fake_gpus()), cx);
-        hub.register(&mut engine, &recorder, Fixed(fake_disks()), cx);
-        hub.register(&mut engine, &recorder, Fixed(fake_ssds()), cx);
-        hub.register(
-            &mut engine,
-            &recorder,
-            Fixed(ProcessListSnapshot { processes }),
-            cx,
-        );
-        hub.register(&mut engine, &recorder, Fixed(fake_system()), cx);
-        hub.register(&mut engine, &recorder, Fixed(fake_network()), cx);
-        hub.register(&mut engine, &recorder, Fixed(fake_traffic()), cx);
-        hub.register(&mut engine, &recorder, Fixed(fake_docker()), cx);
-        hub.register(&mut engine, &recorder, Fixed(fake_failures()), cx);
+        let mut builder = LocalBackend::builder(recorder);
+        builder.register(Fixed(cpu));
+        builder.register(Fixed(fake_apps()));
+        builder.register(Fixed(fake_memory()));
+        builder.register(Fixed(fake_gpus()));
+        builder.register(Fixed(fake_disks()));
+        builder.register(Fixed(fake_ssds()));
+        builder.register(Fixed(ProcessListSnapshot { processes }));
+        builder.register(Fixed(fake_system()));
+        builder.register(Fixed(fake_network()));
+        builder.register(Fixed(fake_traffic()));
+        builder.register(Fixed(fake_docker()));
+        builder.register(Fixed(ExternalSourcesSnapshot::default()));
+        builder.register(Fixed(fake_failures()));
+        let (backend, events) = builder.build();
+        let hub = Hub::new(backend.clone(), cx);
         cx.set_global(hub.clone());
-        TimeMachine::init(recorder, cx);
-        (hub, (engine, dir), wakes)
+        TimeMachine::init(cx);
+        ServerManager::init_for_test(hub.clone(), cx);
+        (hub, (backend, dir), events)
     }
 }

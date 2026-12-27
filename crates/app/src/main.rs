@@ -1,3 +1,4 @@
+mod backend;
 mod board;
 mod config;
 mod format;
@@ -5,7 +6,9 @@ mod hub;
 mod layout;
 mod persister;
 mod platform;
+mod remote_backend;
 mod selection;
+mod servers;
 mod time_machine;
 mod views;
 
@@ -15,18 +18,21 @@ use gpui::{
     App, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
     WindowOptions, prelude::*, px, size,
 };
-use monitor_core::{Engine, LoadFailureCollector};
+use monitor_core::LoadFailureCollector;
 use monitor_history::{Limits, Recorder};
 use monitor_linux::{
     AppCollector, CpuCollector, DiskCollector, DockerCollector, GpuCollector, MemoryCollector,
     ProcessCollector, SsdCollector, SystemCollector,
 };
+use monitor_sources::{ExternalSourcesCollector, SourceStore, default_local_sources_dir};
 
 use crate::{
+    backend::LocalBackend,
     config::AppConfig,
     hub::Hub,
     persister::Persister,
     platform::{NetworkCollector, TrafficHistoryCollector},
+    servers::ServerManager,
     time_machine::TimeMachine,
     views::RootView,
 };
@@ -54,23 +60,27 @@ fn main() {
 
 fn start_telemetry(cx: &mut App) {
     let recorder = Recorder::open(history_dir(), Limits::default());
-    let (mut engine, wakes) = Engine::new();
-    let mut hub = Hub::default();
-    hub.register(&mut engine, &recorder, CpuCollector::new(), cx);
-    hub.register(&mut engine, &recorder, MemoryCollector::new(), cx);
-    hub.register(&mut engine, &recorder, GpuCollector::new(), cx);
-    hub.register(&mut engine, &recorder, DiskCollector::new(), cx);
-    hub.register(&mut engine, &recorder, SsdCollector::new(), cx);
-    hub.register(&mut engine, &recorder, NetworkCollector::new(), cx);
-    hub.register(&mut engine, &recorder, TrafficHistoryCollector::new(), cx);
-    hub.register(&mut engine, &recorder, SystemCollector::new(), cx);
-    hub.register(&mut engine, &recorder, AppCollector::new(), cx);
-    hub.register(&mut engine, &recorder, ProcessCollector::new(), cx);
-    hub.register(&mut engine, &recorder, DockerCollector::new(), cx);
-    let load_failures = LoadFailureCollector::new(engine.load_failures());
-    hub.register(&mut engine, &recorder, load_failures, cx);
-    hub.start(engine, wakes, cx);
-    TimeMachine::init(recorder, cx);
+    let sources = SourceStore::open(default_local_sources_dir(), false, false);
+    let mut builder = LocalBackend::builder(recorder).with_sources(sources.clone());
+    builder.register(CpuCollector::new());
+    builder.register(MemoryCollector::new());
+    builder.register(GpuCollector::new());
+    builder.register(DiskCollector::new());
+    builder.register(SsdCollector::new());
+    builder.register(NetworkCollector::new());
+    builder.register(TrafficHistoryCollector::new());
+    builder.register(SystemCollector::new());
+    builder.register(AppCollector::new());
+    builder.register(ProcessCollector::new());
+    builder.register(DockerCollector::new());
+    builder.register(ExternalSourcesCollector::new(sources));
+    let load_failures = LoadFailureCollector::new(builder.load_failures());
+    builder.register(load_failures);
+    let (backend, events) = builder.build();
+    let hub = Hub::new(backend.clone(), cx);
+    cx.set_global(hub.clone());
+    TimeMachine::init(cx);
+    ServerManager::init(hub, events, cx);
 }
 
 /// Where the XDG specification puts data like logs and history.

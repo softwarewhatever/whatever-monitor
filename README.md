@@ -23,7 +23,7 @@ that time.
 | Page | |
 |---|---|
 | **System** | The whole computer: gauges, hardware, storage and network |
-| **Expressiveness** | A board of your own: choose the charts, combine readings, drag and resize |
+| **Expressiveness** | One board for all your machines: choose the charts, combine readings of this computer and your servers, drag and resize |
 | **CPU** | Usage as a whole or per core, clocks, temperature, and which cores are asleep |
 | **Memory** | RAM and swap, what they are used for, and which apps use them |
 | **GPU** | Usage, engines, video memory, clocks and temperature |
@@ -67,6 +67,8 @@ x86_64 into `target/packages`. It needs podman or docker:
 packaging/build.sh            # all of them
 packaging/build.sh appimage   # only one: deb, rpm or appimage
 ```
+
+Each has the agents for x86_64 and ARM servers too, so the app can install them from there.
 
 They run on systems with glibc 2.35 or newer, such as Ubuntu 22.04, and need a Vulkan driver.
 

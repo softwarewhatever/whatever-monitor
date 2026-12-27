@@ -201,8 +201,9 @@ mod tests {
         config::{
             AppColumn, AppsConfig, ChartConfig, ContainerColumn, CpuChartMode, CpuConfig,
             DisksConfig, DockerConfig, FailuresConfig, GpuConfig, HistoryConfig, ImageColumn,
-            MemoryAppColumn, MemoryAppsConfig, MemoryConfig, MemoryTab, NetworkConfig, Order,
-            ProcessColumn, ProcessOrder, ProcessesConfig, SystemConfig, TimeSpan,
+            LOCAL_SERVER_ID, MemoryAppColumn, MemoryAppsConfig, MemoryConfig, MemoryTab,
+            NetworkConfig, Order, ProcessColumn, ProcessOrder, ProcessesConfig, RemoteServer,
+            ServersConfig, SourcesConfig, SourcesTab, SystemConfig, TimeSpan,
         },
         layout::{Layout, Page},
         views::{
@@ -232,7 +233,14 @@ mod tests {
         board.dots = true;
         board.set_columns(3);
         board.resize(0, 2, 3);
-        board.toggle(0, Reading::CpuTemperature);
+        board.toggle(0, "vps-1", Reading::CpuTemperature);
+        let from_source = Reading::Source {
+            source: "api".into(),
+            metric: "http_requests_total".into(),
+            labels: vec![("status_class".into(), "2xx".into())],
+            rate: true,
+        };
+        board.toggle(1, LOCAL_SERVER_ID, from_source);
         let chart = ChartConfig {
             shown: false,
             grid: false,
@@ -243,6 +251,16 @@ mod tests {
             smooth_slides: false,
             show_fps: true,
             expanded_sidebar: false,
+            servers: ServersConfig {
+                selected: "vps-1".into(),
+                keep_connected: false,
+                remote: vec![RemoteServer {
+                    id: "vps-1".into(),
+                    name: "Production".into(),
+                    address: "ops@example.com".into(),
+                }],
+                collapsed: ["vps-1".into()].into(),
+            },
             history: HistoryConfig {
                 record: false,
                 time_bar: false,
@@ -347,6 +365,12 @@ mod tests {
                     descending: true,
                 },
             },
+            sources: SourcesConfig {
+                tab: SourcesTab::Raw,
+                selected: Some("postgres".into()),
+                chart,
+                sparklines: false,
+            },
             failures: FailuresConfig { sources: false },
         }
     }
@@ -436,6 +460,26 @@ mod tests {
         assert_eq!(layout.split(), 1.);
         let layout = restored("layout.split = nan").layout;
         assert_eq!(layout, Layout::default());
+    }
+
+    #[test]
+    fn an_unknown_selected_server_falls_back_to_local() {
+        let servers = restored(
+            r#"
+            [servers]
+            selected = "missing"
+            [[servers.remote]]
+            id = "local"
+            name = ""
+            address = "ops@example.com"
+            "#,
+        )
+        .servers;
+        assert_eq!(servers.selected, LOCAL_SERVER_ID);
+        assert!(servers.keep_connected, "saved before this setting existed");
+        assert_eq!(servers.remote.len(), 1);
+        assert_ne!(servers.remote[0].id, LOCAL_SERVER_ID);
+        assert_eq!(servers.remote[0].name, "ops@example.com");
     }
 
     #[test]

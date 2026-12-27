@@ -15,7 +15,7 @@ pub struct Grid {
     color: Hsla,
     every: usize,
     /// Without it, there are only lines.
-    age_label: Option<fn(usize) -> SharedString>,
+    age_label: Option<Rc<dyn Fn(usize) -> SharedString>>,
     value_label: Rc<dyn Fn(usize) -> SharedString>,
 }
 
@@ -33,11 +33,15 @@ impl Grid {
 
     /// `color` is for the labels; the lines are a fainter shade of it. There is a vertical line
     /// `every` so many samples, labeled by `age_label` with how many samples ago that is.
-    pub fn new(color: Hsla, every: usize, age_label: fn(usize) -> SharedString) -> Self {
+    pub fn new(
+        color: Hsla,
+        every: usize,
+        age_label: impl Fn(usize) -> SharedString + 'static,
+    ) -> Self {
         Self {
             color,
             every: every.max(1),
-            age_label: Some(age_label),
+            age_label: Some(Rc::new(age_label)),
             value_label: Rc::new(percent_label),
         }
     }
@@ -108,7 +112,7 @@ impl Grid {
             let line = Bounds::new(start, size(thickness, plot.size.height));
             window.paint_quad(fill(line, line_color));
 
-            if let Some(age_label) = self.age_label {
+            if let Some(age_label) = &self.age_label {
                 let label = self.shape(age_label(age), window);
                 let x = (x - label.width() / 2.).min(area.right() - label.width());
                 paint_label(&label, x, area.bottom() - Self::LINE_HEIGHT, window, cx);

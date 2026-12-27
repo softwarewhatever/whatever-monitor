@@ -191,7 +191,9 @@ impl<T: Controlled> ControlMenu<T> {
 
     /// In the past, the PID may belong to another process by now.
     fn is_allowed(cx: &App) -> bool {
-        T::is_enabled(cx.global()) && TimeMachine::global(cx).read(cx).moment().is_none()
+        T::is_enabled(cx.global())
+            && !cx.global::<Hub>().is_read_only()
+            && TimeMachine::global(cx).read(cx).moment().is_none()
     }
 
     fn show(

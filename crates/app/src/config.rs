@@ -23,9 +23,10 @@ pub struct AppConfig {
     /// The sidebar shows a small chart for each page that has one, if there is room. Otherwise, it
     /// only has icons and labels.
     pub expanded_sidebar: bool,
+    pub servers: ServersConfig,
     pub history: HistoryConfig,
     pub layout: Layout,
-    /// What the page called Expressiveness shows.
+    /// What the page called Expressiveness shows, of all machines.
     pub board: Board,
     pub system: SystemConfig,
     pub cpu: CpuConfig,
@@ -36,7 +37,191 @@ pub struct AppConfig {
     pub apps: AppsConfig,
     pub processes: ProcessesConfig,
     pub docker: DockerConfig,
+    pub sources: SourcesConfig,
     pub failures: FailuresConfig,
+}
+
+/// Stable ID for the local machine entry.
+pub const LOCAL_SERVER_ID: &str = "local";
+/// Display name for the local machine entry in the sidebar.
+pub const LOCAL_SERVER_NAME: &str = "My PC";
+
+/// A configured remote machine reached over SSH.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteServer {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+}
+
+/// A machine shown in the sidebar, either the local machine ("My PC") or a remote server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerEntry {
+    pub id: String,
+    pub name: String,
+    pub address: Option<String>,
+    pub is_local: bool,
+}
+
+/// Which machines are configured and which one is currently selected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedServersConfig")]
+pub struct ServersConfig {
+    pub selected: String,
+    /// Every machine stays connected and measured while the app is open, not only the selected one.
+    pub keep_connected: bool,
+    pub remote: Vec<RemoteServer>,
+    /// The IDs of the machines whose pages the sidebar hides.
+    pub collapsed: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+struct SavedServersConfig {
+    selected: String,
+    // `AppConfig` fills in only whole missing sections.
+    #[serde(default = "keep_connected_by_default")]
+    keep_connected: bool,
+    remote: Vec<RemoteServer>,
+    #[serde(default)]
+    collapsed: BTreeSet<String>,
+}
+
+fn keep_connected_by_default() -> bool {
+    ServersConfig::default().keep_connected
+}
+
+impl From<SavedServersConfig> for ServersConfig {
+    fn from(saved: SavedServersConfig) -> Self {
+        let mut remote: Vec<RemoteServer> = Vec::new();
+        for mut server in saved.remote {
+            server.address = server.address.trim().to_owned();
+            if server.address.is_empty() {
+                continue;
+            }
+            server.name = name_or_address(&server.name, &server.address);
+            let invalid_id = server.id.is_empty()
+                || server.id == LOCAL_SERVER_ID
+                || remote.iter().any(|other| other.id == server.id);
+            if invalid_id {
+                server.id = next_server_id(&remote);
+            }
+            remote.push(server);
+        }
+        let mut collapsed = saved.collapsed;
+        collapsed
+            .retain(|id| id == LOCAL_SERVER_ID || remote.iter().any(|server| server.id == *id));
+        let selected = if saved.selected == LOCAL_SERVER_ID
+            || remote.iter().any(|server| server.id == saved.selected)
+        {
+            saved.selected
+        } else {
+            LOCAL_SERVER_ID.to_owned()
+        };
+        Self {
+            selected,
+            keep_connected: saved.keep_connected,
+            remote,
+            collapsed,
+        }
+    }
+}
+
+fn name_or_address(name: &str, address: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() { address } else { name }.to_owned()
+}
+
+fn next_server_id(existing: &[RemoteServer]) -> String {
+    (1..)
+        .map(|n| format!("remote-{n}"))
+        .find(|candidate| existing.iter().all(|server| server.id != *candidate))
+        .expect("there are fewer servers than integers")
+}
+
+impl Default for ServersConfig {
+    fn default() -> Self {
+        Self {
+            selected: LOCAL_SERVER_ID.to_owned(),
+            keep_connected: true,
+            remote: Vec::new(),
+            collapsed: BTreeSet::new(),
+        }
+    }
+}
+
+impl ServersConfig {
+    /// All machines in sidebar order, always starting with the local machine.
+    pub fn all(&self) -> Vec<ServerEntry> {
+        let local = ServerEntry {
+            id: LOCAL_SERVER_ID.to_owned(),
+            name: LOCAL_SERVER_NAME.to_owned(),
+            address: None,
+            is_local: true,
+        };
+        std::iter::once(local)
+            .chain(self.remote.iter().map(|server| ServerEntry {
+                id: server.id.clone(),
+                name: server.name.clone(),
+                address: Some(server.address.clone()),
+                is_local: false,
+            }))
+            .collect()
+    }
+
+    /// Selects a machine and shows its pages in the sidebar. If it was selected already, this hides
+    /// them or shows them again.
+    pub fn select_or_toggle(&mut self, id: &str) {
+        let was_collapsed = self.collapsed.remove(id);
+        if self.selected != id {
+            self.selected = id.to_owned();
+        } else if !was_collapsed {
+            self.collapsed.insert(id.to_owned());
+        }
+    }
+
+    pub fn is_local_selected(&self) -> bool {
+        self.selected == LOCAL_SERVER_ID || self.active_remote().is_none()
+    }
+
+    pub fn active_remote(&self) -> Option<&RemoteServer> {
+        self.find_remote(&self.selected)
+    }
+
+    pub fn find_remote(&self, id: &str) -> Option<&RemoteServer> {
+        self.remote.iter().find(|server| server.id == id)
+    }
+
+    pub fn add(&mut self, name: String, address: String) -> String {
+        let address = address.trim().to_owned();
+        let name = name_or_address(&name, &address);
+        let id = next_server_id(&self.remote);
+        self.remote.push(RemoteServer {
+            id: id.clone(),
+            name,
+            address,
+        });
+        self.selected = id.clone();
+        id
+    }
+
+    /// Without a name, a server is called by its address.
+    pub fn rename(&mut self, id: &str, name: &str) {
+        if let Some(server) = self.remote.iter_mut().find(|server| server.id == id) {
+            server.name = name_or_address(name, &server.address);
+        }
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        if id == LOCAL_SERVER_ID {
+            return;
+        }
+        self.remote.retain(|server| server.id != id);
+        // Another server may get the same ID.
+        self.collapsed.remove(id);
+        if self.selected == id {
+            self.selected = LOCAL_SERVER_ID.to_owned();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +555,26 @@ impl<C: Column> Order<C> {
     }
 }
 
+/// Which view of an external source is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SourcesTab {
+    Dashboard,
+    Raw,
+}
+
+/// What the page about external Prometheus sources shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourcesConfig {
+    /// Which tab is active on the Sources page.
+    pub tab: SourcesTab,
+    /// Which source is focused, by its file ID (`<id>.toml`). `None` picks the first source.
+    pub selected: Option<String>,
+    pub chart: ChartConfig,
+    /// Shows inline sparklines in the list of all metrics.
+    pub sparklines: bool,
+}
+
 /// What the page about things that could not be loaded shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailuresConfig {
@@ -415,6 +620,7 @@ impl Default for AppConfig {
             smooth_slides: true,
             show_fps: false,
             expanded_sidebar: true,
+            servers: ServersConfig::default(),
             history: HistoryConfig {
                 record: true,
                 time_bar: true,
@@ -498,6 +704,12 @@ impl Default for AppConfig {
                 container_order: Order::by(ContainerColumn::Cpu),
                 image_order: Order::by(ImageColumn::Name),
             },
+            sources: SourcesConfig {
+                tab: SourcesTab::Dashboard,
+                selected: None,
+                chart: ChartConfig::default(),
+                sparklines: true,
+            },
             failures: FailuresConfig { sources: true },
         }
     }
@@ -515,6 +727,15 @@ impl AppConfig {
         let mut config = cx.global::<Self>().clone();
         change(&mut config);
         config.apply(cx);
+    }
+
+    /// Removes a server and what the board shows of it.
+    pub fn remove_server(&mut self, id: &str) {
+        if id != LOCAL_SERVER_ID {
+            self.servers.remove(id);
+            // Another server may get the same ID.
+            self.board.forget_machine(id);
+        }
     }
 
     fn apply(self, cx: &mut App) {

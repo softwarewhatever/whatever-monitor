@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs in the container that build.sh starts: builds the app once, then a package per format.
+# Runs in the container that build.sh starts: builds the app and the agents once, then a
+# package per format.
 set -euo pipefail
 
 name=whatever-monitor
@@ -18,6 +19,17 @@ cd "$src"
 cargo build --release --locked -p "$name"
 binary=$CARGO_TARGET_DIR/release/$name
 
+# The app installs these on servers. They are static, to run on any distribution, and have no C code,
+# so the linker that comes with Rust is enough for every architecture.
+agent=$name-agent
+agent_targets=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl)
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+for target in "${agent_targets[@]}"; do
+    cargo build --release --locked -p "$agent" --target "$target"
+    file "$CARGO_TARGET_DIR/$target/release/$agent" | grep -q "static" \
+        || { echo "the agent for $target is not static" >&2; exit 1; }
+done
+
 cargo metadata --format-version 1 --locked > "$work/metadata.json"
 app=".packages[] | select(.name == \"$name\")"
 version=$(jq -r "$app | .version" "$work/metadata.json")
@@ -26,13 +38,18 @@ summary="System monitor that can show any past moment"
 description="Shows processors, memory, graphics cards, disks, the network, apps, processes and
 containers, now or at any recorded moment of the past."
 
-# The licenses of every crate in the binary, and of the font: they ask for a copy in what is
+# The licenses of every crate in the binaries, and of the font: they ask for a copy in what is
 # distributed. Many crates share a text, which is then there once.
 third_party_licenses() {
     local dir=$work/licenses crate crate_version folder file hash
     mkdir -p "$dir"
-    cargo tree --locked -p "$name" -e normal --target x86_64-unknown-linux-gnu \
-        --prefix none -f '{p}' | awk '{ print $1, substr($2, 2) }' | sort -u > "$work/crates"
+    {
+        cargo tree --locked -p "$name" -e normal --target x86_64-unknown-linux-gnu \
+            --prefix none -f '{p}'
+        for target in "${agent_targets[@]}"; do
+            cargo tree --locked -p "$agent" -e normal --target "$target" --prefix none -f '{p}'
+        done
+    } | awk '{ print $1, substr($2, 2) }' | sort -u > "$work/crates"
     while read -r crate crate_version; do
         folder=$(jq -r --arg name "$crate" --arg version "$crate_version" \
             '.packages[] | select(.name == $name and .version == $version and .source != null)
@@ -63,6 +80,10 @@ third_party_licenses() {
 # What all formats install.
 stage=$work/stage
 install -Dm755 "$binary" "$stage/usr/bin/$name"
+# Next to the app, which is where it looks for them.
+for target in "${agent_targets[@]}"; do
+    install -Dm755 "$CARGO_TARGET_DIR/$target/release/$agent" "$stage/usr/bin/$agent-$target"
+done
 install -Dm644 "$src/packaging/$name.desktop" "$stage/usr/share/applications/$name.desktop"
 desktop-file-validate "$stage/usr/share/applications/$name.desktop"
 icons=$stage/usr/share/icons/hicolor
@@ -120,15 +141,18 @@ cp -a $stage/. %{buildroot}
 
 %files
 /usr/bin/$name
+/usr/bin/$agent-*
 /usr/share/applications/$name.desktop
 /usr/share/icons/hicolor/*/apps/$name.*
 %dir /usr/share/doc/$name
 %doc /usr/share/doc/$name/third-party-licenses.txt
 SPEC
     # Built on another distribution, so no links to build ids nor its default compression.
+    # Cargo has stripped the binaries, and the strip of this architecture cannot read the others.
     rpmbuild -bb --quiet --target x86_64 --define "_topdir $work/rpm" --define "_rpmdir /out" \
         --define "_rpmfilename %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm" \
-        --define "_build_id_links none" --define "_binary_payload w19.zstdio" "$work/$name.spec"
+        --define "_build_id_links none" --define "__strip /bin/true" \
+        --define "_binary_payload w19.zstdio" "$work/$name.spec"
 }
 
 appimage() {

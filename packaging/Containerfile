@@ -9,7 +9,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 
 ENV RUSTUP_HOME=/opt/rustup PATH=/opt/cargo/bin:$PATH
 RUN curl -fsSL https://sh.rustup.rs \
-    | CARGO_HOME=/opt/cargo sh -s -- -y --profile minimal --default-toolchain 1.101.0
+    | CARGO_HOME=/opt/cargo sh -s -- -y --profile minimal --default-toolchain 1.101.0 \
+        --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
 
 # What an AppImage starts with: it mounts the file system behind it and runs AppRun.
 RUN curl -fsSL -o /opt/appimage-runtime \

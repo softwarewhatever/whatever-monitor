@@ -319,6 +319,10 @@ impl Render for TimeBar {
             - (PADDING + STEP_WIDTH + GAP) * 2.;
 
         let (title, color): (SharedString, _) = match moment {
+            Some(moment) if machine.load_error().is_some() => {
+                let _ = moment;
+                ("History unavailable".into(), scheme.error)
+            }
             Some(moment) if has_data => (format::moment(moment), scheme.tertiary),
             // The playhead still tells the time.
             Some(_) => ("Nothing recorded".into(), scheme.error),

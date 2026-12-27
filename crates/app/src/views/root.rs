@@ -4,42 +4,58 @@ use gpui::{
 };
 use gpui_fps::fps_monitor;
 use monitor_design::{
-    IconButton, NavRail, Switch, Theme, TitleBar, TypeScaleExt, WindowFrame, font_family,
-    type_scale,
+    Button, IconButton, NavRail, Switch, Theme, TitleBar, TypeScaleExt, WindowFrame, corner,
+    font_family, type_scale,
 };
 
 use super::{
+    add_server::AddServerDialog,
     appearance::AppearanceDialog,
     page_menu::PageMenu,
+    rename_server::RenameServerDialog,
+    server_menu::ServerMenu,
     sidebar::{self, Sidebar},
     system_theme::SystemTheme,
     time_bar::TimeBar,
     workspace::Workspace,
 };
-use crate::{APP_NAME, config::AppConfig, layout::Page};
+use crate::{
+    APP_NAME, backend::ConnectionState, config::AppConfig, hub::Hub, servers,
+    servers::ServerManager,
+};
 
 /// The sidebar and the time bar around the pages.
 pub struct RootView {
     pub(super) workspace: Entity<Workspace>,
     title_bar: Entity<TitleBar>,
     appearance: Entity<AppearanceDialog>,
+    add_server: Entity<AddServerDialog>,
+    rename_server: Entity<RenameServerDialog>,
     page_menu: Entity<PageMenu>,
-    sidebar: Sidebar,
+    server_menu: Entity<ServerMenu>,
+    pub(super) sidebar: Sidebar,
     /// Exists only while it is turned on.
     time_bar: Option<Entity<TimeBar>>,
+    _servers: Subscription,
     _system_theme: Entity<SystemTheme>,
     _config: Subscription,
 }
 
 impl RootView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let servers = ServerManager::global(cx);
+        let rename_server = cx.new(|_| RenameServerDialog::default());
         Self {
             workspace: cx.new(Workspace::new),
             title_bar: cx.new(|cx| TitleBar::new(APP_NAME, window, cx)),
             appearance: cx.new(AppearanceDialog::new),
+            add_server: cx.new(AddServerDialog::new),
             page_menu: cx.new(PageMenu::new),
+            server_menu: cx.new(|cx| ServerMenu::new(rename_server.clone(), cx)),
+            rename_server,
             sidebar: Sidebar::default(),
             time_bar: Self::build_time_bar(cx),
+            _servers: cx.observe(&servers, |_, _, cx| cx.notify()),
             _system_theme: cx.new(|cx| SystemTheme::new(window, cx)),
             _config: cx.observe_global::<AppConfig>(|this, cx| {
                 let wanted = cx.global::<AppConfig>().history.time_bar;
@@ -57,18 +73,172 @@ impl RootView {
     }
 
     /// A click shows a page alone. A right click offers to show it next to another.
-    fn nav_rail(&mut self, window: &Window, cx: &mut App) -> NavRail {
+    fn nav_rail(&mut self, window: &Window, cx: &mut Context<Self>) -> NavRail {
         let page_menu = self.page_menu.clone();
+        let server_menu = self.server_menu.clone();
+        let add_server = self.add_server.clone();
         let expanded = sidebar::is_expanded(window, cx);
         self.sidebar
-            .rail(window, cx)
-            .on_context_menu(move |index, position, window, cx| {
-                page_menu.update(cx, |menu, cx| {
-                    menu.show(Page::ALL[index], position, window, cx);
+            .rail(window, cx, move |window, cx| {
+                add_server.update(cx, |dialog, cx| dialog.show(window, cx));
+            })
+            .on_context_menu(move |id, index, position, window, cx| {
+                if let Some((server_id, page)) = sidebar::clicked(id, index, cx) {
+                    page_menu.update(cx, |menu, cx| {
+                        menu.show(server_id, page, position, window, cx);
+                    });
+                }
+            })
+            .on_machine_menu(move |server_id, position, window, cx| {
+                server_menu.update(cx, |menu, cx| {
+                    menu.show(server_id, position, window, cx);
                 });
             })
             .footer(preferences(self.appearance.clone(), expanded, cx))
     }
+}
+
+fn connection_banner(cx: &App) -> Option<Div> {
+    let state = cx.global::<Hub>().connection_state(cx);
+    let server = servers::active_server(cx);
+    let scheme = Theme::of(cx);
+    enum BannerAction {
+        None,
+        Retry,
+        Reconnect,
+        Install { arch: Option<String>, update: bool },
+    }
+    let (label, bg, fg, action) = match state {
+        ConnectionState::Connected => return None,
+        ConnectionState::Connecting => (
+            format!("Connecting to {}…", server.name),
+            scheme.tertiary_container,
+            scheme.on_tertiary_container,
+            BannerAction::None,
+        ),
+        ConnectionState::Installing(step) => (
+            format!("{}: {step}", server.name),
+            scheme.tertiary_container,
+            scheme.on_tertiary_container,
+            BannerAction::None,
+        ),
+        ConnectionState::NeedsInstall { arch, outdated } => {
+            let (label, update) = match outdated {
+                Some((local, remote)) => (
+                    format!(
+                        "Agent on {} is outdated (v{remote}, app expects v{local})",
+                        server.name
+                    ),
+                    true,
+                ),
+                None => match &arch {
+                    Some(arch) => (
+                        format!("Agent is not installed on {} ({arch})", server.name),
+                        false,
+                    ),
+                    None => (format!("Agent is not installed on {}", server.name), false),
+                },
+            };
+            (
+                label,
+                scheme.secondary_container,
+                scheme.on_secondary_container,
+                BannerAction::Install { arch, update },
+            )
+        }
+        ConnectionState::Reconnecting(reason) => (
+            format!("No connection to {}, trying again: {reason}", server.name),
+            scheme.tertiary_container,
+            scheme.on_tertiary_container,
+            BannerAction::Retry,
+        ),
+        ConnectionState::Disconnected(reason) => (
+            format!("Disconnected from {}: {reason}", server.name),
+            scheme.error_container,
+            scheme.on_error_container,
+            BannerAction::Reconnect,
+        ),
+    };
+    Some(
+        div()
+            .debug_selector(|| "connection-banner".into())
+            .flex_none()
+            .w_full()
+            .mb_2()
+            .px_3()
+            .py_2()
+            .rounded(corner::M)
+            .bg(bg)
+            .text_color(fg)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .type_style(type_scale::BODY_SMALL)
+                    .child(label),
+            )
+            .children(match action {
+                BannerAction::None => None,
+                BannerAction::Retry => Some(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "retry-now".into())
+                        .child(
+                            Button::new("retry-now", "Try now")
+                                .text()
+                                .on_click(|_, _, cx| ServerManager::reconnect(cx)),
+                        )
+                        .into_any_element(),
+                ),
+                BannerAction::Reconnect => Some(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div().debug_selector(|| "reinstall-agent".into()).child(
+                                Button::new("reinstall-agent", "Reinstall agent")
+                                    .text()
+                                    .on_click(|_, _, cx| {
+                                        ServerManager::install_agent(None, true, cx);
+                                    }),
+                            ),
+                        )
+                        .child(
+                            Button::new("reconnect-server", "Reconnect")
+                                .text()
+                                .on_click(|_, _, cx| ServerManager::reconnect(cx)),
+                        )
+                        .into_any_element(),
+                ),
+                BannerAction::Install { arch, update } => {
+                    let button_label = if update {
+                        "Update agent"
+                    } else {
+                        "Install agent"
+                    };
+                    Some(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "install-agent".into())
+                            .child(
+                                Button::new("install-agent", button_label)
+                                    .filled()
+                                    .on_click(move |_, _, cx| {
+                                        ServerManager::install_agent(arch.clone(), update, cx);
+                                    }),
+                            )
+                            .into_any_element(),
+                    )
+                }
+            }),
+    )
 }
 
 impl Render for RootView {
@@ -96,10 +266,13 @@ impl Render for RootView {
                         div()
                             .flex_1()
                             .min_h_0()
+                            .flex()
+                            .flex_col()
                             .mr(sidebar::MARGIN)
                             .when(!has_title_bar, |pages| pages.mt_2())
                             .when(self.time_bar.is_none(), |pages| pages.mb_2())
-                            .child(self.workspace.clone()),
+                            .children(connection_banner(cx))
+                            .child(div().flex_1().min_h_0().child(self.workspace.clone())),
                     )
                     .children(self.time_bar.clone().map(|bar| {
                         bar.cached(
@@ -128,7 +301,10 @@ impl Render for RootView {
                     root.child(fps_monitor(window, cx).anchor(Anchor::BottomRight))
                 })
                 .child(self.page_menu.clone())
-                .child(self.appearance.clone()),
+                .child(self.appearance.clone())
+                .child(self.add_server.clone())
+                .child(self.server_menu.clone())
+                .child(self.rename_server.clone()),
         )
     }
 }
@@ -225,10 +401,14 @@ fn labeled(label: &'static str, expanded: bool, control: impl IntoElement, cx: &
 #[cfg(test)]
 mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
-    use monitor_core::{CpuSnapshot, MemorySnapshot, ProcessListSnapshot};
+    use monitor_core::{CpuSnapshot, MemorySnapshot, ProcessListSnapshot, Timestamp};
 
     use super::*;
-    use crate::views::testing::{click, fake_app};
+    use crate::{
+        layout::Page,
+        time_machine::TimeMachine,
+        views::testing::{click, fake_app},
+    };
 
     fn right_click(selector: &'static str, cx: &mut VisualTestContext) {
         let position = cx.debug_bounds(selector).expect(selector).center();
@@ -304,12 +484,13 @@ mod tests {
     #[gpui::test]
     fn the_rail_leaves_room_for_the_preferences(cx: &mut TestAppContext) {
         let _app = cx.update(fake_app);
+        cx.update(|cx| AppConfig::update(cx, |app| app.expanded_sidebar = true));
         let (_root, cx) = cx.add_window_view(RootView::new);
         // Without the title bar and the shadow: the smallest window, and the usual one.
         let [smallest, usual] = [760. - 72., 1040. - 72.];
         for (expanded, height, fits_all) in [
             (false, smallest, false),
-            (false, usual, true),
+            (false, usual, false),
             (true, smallest, false),
             (true, usual, true),
         ] {
@@ -324,5 +505,174 @@ mod tests {
             let fits = page.bottom() + px(8.) <= first.top();
             assert_eq!(fits, fits_all, "{page:?} {first:?}");
         }
+    }
+
+    #[gpui::test]
+    fn sidebar_groups_pages_under_my_pc_and_switches_to_remote(cx: &mut TestAppContext) {
+        let _app = cx.update(fake_app);
+        cx.update(|cx| AppConfig::update(cx, |app| app.expanded_sidebar = true));
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.simulate_resize(size(px(960.), px(1000.)));
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("server-local").is_some());
+        assert!(cx.debug_bounds("destination-CPU").is_some());
+        assert!(cx.debug_bounds("destination-Docker").is_some());
+
+        let remote_id = cx.update(|_, cx| {
+            let mut id = String::new();
+            AppConfig::update(cx, |app| {
+                id = app.servers.add("Prod VPS".into(), "ops@127.0.0.1".into());
+            });
+            id
+        });
+        cx.run_until_parked();
+
+        let remote_selector: &'static str = format!("server-{remote_id}").leak();
+        let menu_selector: &'static str = format!("server-menu-{remote_id}").leak();
+        assert!(cx.debug_bounds(remote_selector).is_some());
+        assert!(cx.debug_bounds(menu_selector).is_some());
+        assert!(cx.debug_bounds("server-menu-local").is_none());
+        assert!(cx.debug_bounds("destination-CPU").is_some());
+        assert!(cx.debug_bounds("destination-Docker").is_some());
+        assert!(cx.update(|_, cx| cx.global::<Hub>().is_read_only()));
+        assert!(cx.debug_bounds("connection-banner").is_some());
+
+        click("server-local", cx);
+        assert!(cx.debug_bounds("destination-Docker").is_some());
+        assert!(!cx.update(|_, cx| cx.global::<Hub>().is_read_only()));
+        assert!(cx.debug_bounds("connection-banner").is_none());
+    }
+
+    #[gpui::test]
+    fn a_remote_server_can_be_renamed(cx: &mut TestAppContext) {
+        let _app = cx.update(fake_app);
+        cx.update(|cx| {
+            AppConfig::update(cx, |app| {
+                app.appearance.reduced_motion = true;
+                app.servers.add(String::new(), "ops@127.0.0.1".into());
+            });
+        });
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.simulate_resize(size(px(960.), px(1000.)));
+        let hub = cx.update(|_, cx| cx.global::<Hub>().clone());
+        let name = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.global::<AppConfig>().servers.remote[0].name.clone())
+        };
+        let set_expanded = |on, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| AppConfig::update(cx, |app| app.expanded_sidebar = on));
+            cx.run_until_parked();
+        };
+
+        set_expanded(true, cx);
+        click("server-menu-remote-1", cx);
+        click("menu-Rename", cx);
+        // The old name is selected, so typing replaces it.
+        cx.simulate_input(" Prod ");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(name(cx), "Prod");
+        assert!(cx.debug_bounds("confirm-rename").is_none());
+
+        // The collapsed sidebar has no room for the button.
+        set_expanded(false, cx);
+        right_click("server-remote-1", cx);
+        click("menu-Rename", cx);
+        cx.simulate_input("Other");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(name(cx), "Prod");
+        assert!(cx.debug_bounds("confirm-rename").is_none());
+
+        right_click("server-remote-1", cx);
+        click("menu-Rename", cx);
+        cx.simulate_keystrokes("backspace");
+        click("confirm-rename", cx);
+        assert_eq!(name(cx), "ops@127.0.0.1", "it is called by its address");
+        assert!(
+            cx.update(|_, cx| hub.connection() == cx.global::<Hub>().connection()),
+            "a new name needs no new connection"
+        );
+    }
+
+    #[gpui::test]
+    fn in_the_past_the_menu_of_a_server_leaves_the_server_alone(cx: &mut TestAppContext) {
+        let _app = cx.update(fake_app);
+        cx.update(|cx| {
+            AppConfig::update(cx, |app| {
+                app.appearance.reduced_motion = true;
+                app.servers.add("Prod".into(), "ops@127.0.0.1".into());
+            });
+        });
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.simulate_resize(size(px(960.), px(1000.)));
+        cx.run_until_parked();
+        right_click("server-remote-1", cx);
+        assert!(cx.debug_bounds("menu-Uninstall agent").is_some());
+        cx.update(|_, cx| {
+            TimeMachine::global(cx).update(cx, |machine, cx| machine.go_to(Timestamp::now(), cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-Rename").is_some());
+        assert!(cx.debug_bounds("menu-Uninstall agent").is_none());
+        assert!(cx.debug_bounds("menu-Update or reinstall agent").is_none());
+    }
+
+    #[gpui::test]
+    fn adding_a_server_offers_to_keep_all_of_them_connected(cx: &mut TestAppContext) {
+        let _app = cx.update(fake_app);
+        cx.update(|cx| {
+            AppConfig::update(cx, |app| {
+                app.servers.keep_connected = true;
+                app.expanded_sidebar = true;
+                app.appearance.reduced_motion = true;
+            });
+        });
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.simulate_resize(size(px(960.), px(1000.)));
+        cx.run_until_parked();
+        click("add-server", cx);
+        for expected in [false, true] {
+            click("keep-connected", cx);
+            let kept = cx.update(|_, cx| cx.global::<AppConfig>().servers.keep_connected);
+            assert_eq!(kept, expected);
+        }
+        let switch = cx.debug_bounds("keep-connected").unwrap();
+        let add = cx.debug_bounds("confirm-add-server").unwrap();
+        assert!(switch.bottom() <= add.top() && switch.right() <= add.right() + px(1.));
+    }
+
+    #[gpui::test]
+    fn needs_install_banner_shows_install_agent_button(cx: &mut TestAppContext) {
+        let (hub, _engine, _wakes) = cx.update(fake_app);
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("install-agent").is_none());
+
+        cx.update(|_, cx| {
+            hub.set_connection(
+                ConnectionState::NeedsInstall {
+                    arch: Some("x86_64".into()),
+                    outdated: None,
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connection-banner").is_some());
+        assert!(cx.debug_bounds("install-agent").is_some());
+
+        cx.update(|_, cx| {
+            hub.set_connection(ConnectionState::Disconnected("oops".into()), cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("reinstall-agent").is_some());
+
+        cx.update(|_, cx| {
+            hub.set_connection(ConnectionState::Reconnecting("oops".into()), cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("retry-now").is_some());
+        assert!(cx.debug_bounds("reinstall-agent").is_none());
     }
 }

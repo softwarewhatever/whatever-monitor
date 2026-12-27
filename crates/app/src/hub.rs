@@ -1,4 +1,4 @@
-//! Delivers snapshots, from the collectors or from the recordings, to the views that asked for them.
+//! Delivers snapshots, from a [`Backend`] or from past moments, to the views that asked for them.
 
 use std::{
     any::{Any, TypeId, type_name},
@@ -9,68 +9,48 @@ use std::{
 };
 
 use gpui::{App, Context, Entity, Global, Subscription, prelude::*};
-use monitor_core::{
-    Collector, Engine, Recordable, SubscriptionGuard, Timestamp, TopicHandle, WakeReceiver,
-};
-use monitor_history::{Recorder, Timeline};
+use monitor_core::Recordable;
+
+use crate::backend::{AnySnapshot, Backend, BackendEvent, ConnectionState, EventReceiver, Moment};
 
 /// The latest snapshot of one type, observable by views.
 pub struct Topic<T> {
     latest: Option<Arc<T>>,
 }
 
-/// Registry of topics, keyed by snapshot type. Clones share the same topics.
+/// Registry of topics, backed by a single [`Backend`] (local or remote). Clones share the same
+/// topics.
 ///
-/// Topics are fed either by the collectors or, all together, with recorded snapshots of one past
-/// moment. Views cannot tell the difference.
+/// Topics are fed either by live backend updates or, all together, with recorded snapshots of one
+/// past moment. Views cannot tell the difference.
 #[derive(Clone)]
 pub struct Hub {
-    topics: Rc<HashMap<TypeId, Box<dyn AnyEntry>>>,
+    backend: Arc<dyn Backend>,
+    topics: Rc<RefCell<HashMap<TypeId, Rc<dyn AnyEntry>>>>,
+    /// Of every topic the backend provides.
+    demands: Rc<HashMap<TypeId, Rc<Demand>>>,
+    /// Retains the latest live snapshot for topics that do not yet have a subscribed view, so
+    /// backend slots are always drained and future wakes are never suppressed.
+    pending_live: Rc<RefCell<HashMap<TypeId, AnySnapshot>>>,
+    /// Retains the latest shown past moment so views subscribing while already in the past receive
+    /// their recorded snapshot immediately.
+    last_moment: Rc<RefCell<HashMap<TypeId, Option<AnySnapshot>>>>,
     live: Rc<Cell<bool>>,
+    connection: Entity<ConnectionState>,
 }
 
 impl Global for Hub {}
 
-impl Default for Hub {
-    fn default() -> Self {
-        Self {
-            topics: Rc::default(),
-            live: Rc::new(Cell::new(true)),
-        }
-    }
-}
-
-/// What every topic showed at one moment, by snapshot type.
-pub type Moment = Vec<(TypeId, Option<AnySnapshot>)>;
-type AnySnapshot = Box<dyn Any + Send>;
-
-/// Reads a [`Moment`] from the recordings. Can be sent to another thread to do so.
-pub struct MomentLoader(Vec<(TypeId, Load)>);
-
-type Load = fn(&Timeline, Timestamp) -> Option<AnySnapshot>;
-
-impl MomentLoader {
-    pub fn load(self, timeline: &Timeline, time: Timestamp) -> Moment {
-        let load = |(id, load): (TypeId, Load)| (id, load(timeline, time));
-        self.0.into_iter().map(load).collect()
-    }
-}
-
 /// A [`TypedEntry`] whose snapshot type is not known.
 trait AnyEntry {
     fn as_any(&self) -> &dyn Any;
-    /// Moves the snapshot waiting in the slot, if any, into the topic.
-    fn apply(&self, cx: &mut App);
     /// Puts a snapshot of this entry's type in the topic.
     fn show(&self, snapshot: Option<AnySnapshot>, cx: &mut App);
-    fn loader(&self) -> Load;
-    fn set_live(&self, live: bool);
-    fn set_recording(&self, recording: bool);
 }
 
 struct TypedEntry<T> {
     topic: Entity<Topic<T>>,
-    demand: Rc<Demand<T>>,
+    demand: Rc<Demand>,
 }
 
 impl<T: Recordable> AnyEntry for TypedEntry<T> {
@@ -78,29 +58,9 @@ impl<T: Recordable> AnyEntry for TypedEntry<T> {
         self
     }
 
-    fn apply(&self, cx: &mut App) {
-        if let Some(latest) = self.demand.handle.take_latest() {
-            set_topic(&self.topic, Some(latest), cx);
-        }
-    }
-
     fn show(&self, snapshot: Option<AnySnapshot>, cx: &mut App) {
         let snapshot = snapshot.and_then(|snapshot| snapshot.downcast::<T>().ok());
-        set_topic(&self.topic, snapshot.map(Arc::from), cx);
-    }
-
-    fn loader(&self) -> Load {
-        |timeline, time| Some(Box::new(timeline.restore::<T>(time)?))
-    }
-
-    fn set_live(&self, live: bool) {
-        self.demand.live.set(live);
-        self.demand.update();
-    }
-
-    fn set_recording(&self, recording: bool) {
-        self.demand.recording.set(recording);
-        self.demand.update();
+        set_topic(&self.topic, snapshot, cx);
     }
 }
 
@@ -111,40 +71,38 @@ fn set_topic<T: 'static>(topic: &Entity<Topic<T>>, latest: Option<Arc<T>>, cx: &
     });
 }
 
-/// Keeps a collector running exactly while its snapshots are of use: to be recorded, or to be
-/// shown by a view that is not looking at the past.
-struct Demand<T> {
-    handle: TopicHandle<T>,
+/// Tells the [`Backend`] whether a topic is currently wanted: by any live view, or because the hub
+/// keeps everything running.
+struct Demand {
+    backend: Arc<dyn Backend>,
+    topic: TypeId,
     viewers: Cell<usize>,
     live: Cell<bool>,
-    recording: Cell<bool>,
-    guard: RefCell<Option<SubscriptionGuard>>,
+    kept: Cell<bool>,
+    wanted: Cell<bool>,
 }
 
-impl<T: Recordable> Demand<T> {
+impl Demand {
     fn update(&self) {
-        let wanted = self.recording.get() || (self.live.get() && self.viewers.get() > 0);
-        let mut guard = self.guard.borrow_mut();
-        if !wanted {
-            *guard = None;
-        } else if guard.is_none() {
-            *guard = Some(self.handle.subscribe());
+        let wanted = self.kept.get() || (self.live.get() && self.viewers.get() > 0);
+        if self.wanted.replace(wanted) != wanted {
+            self.backend.set_topic_wanted(self.topic, wanted);
         }
     }
 }
 
 /// Counts as one viewer until dropped.
-struct Viewer<T: Recordable>(Rc<Demand<T>>);
+struct Viewer(Rc<Demand>);
 
-impl<T: Recordable> Viewer<T> {
-    fn new(demand: Rc<Demand<T>>) -> Self {
+impl Viewer {
+    fn new(demand: Rc<Demand>) -> Self {
         demand.viewers.update(|viewers| viewers + 1);
         demand.update();
         Self(demand)
     }
 }
 
-impl<T: Recordable> Drop for Viewer<T> {
+impl Drop for Viewer {
     fn drop(&mut self) {
         self.0.viewers.update(|viewers| viewers - 1);
         self.0.update();
@@ -152,78 +110,145 @@ impl<T: Recordable> Drop for Viewer<T> {
 }
 
 impl Hub {
-    /// # Panics
-    /// If the hub has already been started.
-    pub fn register<C: Collector>(
-        &mut self,
-        engine: &mut Engine,
-        recorder: &Recorder,
-        collector: C,
-        cx: &mut App,
-    ) {
-        let topics = Rc::get_mut(&mut self.topics).expect("register collectors before `start`");
-        let handle = engine.register(collector);
-        recorder.add_topic(&handle);
-        let entry = TypedEntry {
-            topic: cx.new(|_| Topic { latest: None }),
-            demand: Rc::new(Demand {
-                handle,
+    pub fn new(backend: Arc<dyn Backend>, cx: &mut App) -> Self {
+        let connection = cx.new(|_| backend.connection_state());
+        let demand = |topic| {
+            let demand = Demand {
+                backend: backend.clone(),
+                topic,
                 viewers: Cell::new(0),
                 live: Cell::new(true),
-                recording: Cell::new(false),
-                guard: RefCell::new(None),
-            }),
+                kept: Cell::new(false),
+                wanted: Cell::new(false),
+            };
+            (topic, Rc::new(demand))
         };
-        topics.insert(TypeId::of::<C::Output>(), Box::new(entry));
+        Self {
+            demands: Rc::new(backend.topics().into_iter().map(demand).collect()),
+            backend,
+            topics: Rc::default(),
+            pending_live: Rc::default(),
+            last_moment: Rc::default(),
+            live: Rc::new(Cell::new(true)),
+            connection,
+        }
     }
 
-    /// Makes the hub available to views and starts the one task that feeds every topic. The task
-    /// owns the engine, so collectors live as long as the app.
-    pub fn start(self, engine: Engine, wakes: WakeReceiver, cx: &mut App) {
-        cx.set_global(self.clone());
+    /// Spawns the task delivering backend events into this hub. Drop the returned task to stop it.
+    pub fn spawn(&self, events: EventReceiver, cx: &mut App) -> gpui::Task<()> {
+        let hub = self.clone();
         cx.spawn(async move |cx| {
-            let _engine = engine;
-            while let Some(id) = wakes.recv().await {
-                cx.update(|cx| self.apply(id, cx));
+            while let Some(event) = events.recv().await {
+                cx.update(|cx| hub.handle_event(event, cx));
             }
         })
-        .detach();
+    }
+
+    /// Whether both have the same topics.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.topics, &other.topics)
+    }
+
+    /// Keeps every topic up to date even while no view shows it, so that nothing has to be fetched
+    /// again when one does, and no chart misses a sample.
+    pub fn keep_running(&self, keep: bool) {
+        for demand in self.demands.values() {
+            demand.kept.set(keep);
+            demand.update();
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.backend.is_read_only()
+    }
+
+    pub fn can_configure_sources(&self) -> bool {
+        self.backend.can_configure_sources()
+    }
+
+    pub fn backend(&self) -> Arc<dyn Backend> {
+        self.backend.clone()
+    }
+
+    pub fn connection(&self) -> Entity<ConnectionState> {
+        self.connection.clone()
+    }
+
+    pub fn connection_state(&self, cx: &App) -> ConnectionState {
+        self.connection.read(cx).clone()
+    }
+
+    fn handle_event(&self, event: BackendEvent, cx: &mut App) {
+        match event {
+            BackendEvent::Updated(id) => self.apply(id, cx),
+            BackendEvent::Connection(state) => self.set_connection(state, cx),
+        }
+    }
+
+    pub(crate) fn set_connection(&self, state: ConnectionState, cx: &mut App) {
+        self.connection.update(cx, |current, cx| {
+            if *current != state {
+                *current = state;
+                cx.notify();
+            }
+        });
     }
 
     fn apply(&self, id: TypeId, cx: &mut App) {
-        // While in the past, new snapshots replace each other in their slots.
+        // While in the past, new snapshots replace each other in their backend slots.
         if !self.live.get() {
             return;
         }
-        if let Some(entry) = self.topics.get(&id) {
-            entry.apply(cx);
+        let Some(latest) = self.backend.take_latest(id) else {
+            return;
+        };
+        let entry = self.topics.borrow().get(&id).cloned();
+        match entry {
+            Some(entry) => entry.show(Some(latest), cx),
+            None => {
+                self.pending_live.borrow_mut().insert(id, latest);
+            }
         }
     }
 
-    /// Connects the topics to the collectors, or disconnects them so that [`Hub::show`] can be
-    /// used. It is all or nothing, so that views never mix the present with the past.
+    /// Connects the topics to live updates, or disconnects them so that [`Hub::show`] can be used.
+    /// It is all or nothing, so that views never mix the present with the past.
     pub fn set_live(&self, live: bool, cx: &mut App) {
         if self.live.replace(live) == live {
             return;
         }
-        for entry in self.topics.values() {
-            entry.set_live(live);
-            if live {
-                entry.apply(cx);
+        if live {
+            self.last_moment.borrow_mut().clear();
+        }
+        for demand in self.demands.values() {
+            demand.live.set(live);
+            demand.update();
+        }
+        if live {
+            for id in self.backend.topics() {
+                self.apply(id, cx);
             }
         }
     }
 
-    /// Keeps every collector running while on.
-    pub fn set_recording(&self, recording: bool) {
-        for entry in self.topics.values() {
-            entry.set_recording(recording);
+    /// Forgets what is not kept up to date, so that a view opened later does not start with something
+    /// outdated.
+    pub fn forget_unseen(&self, cx: &mut App) {
+        let is_unseen = |id: &TypeId| {
+            let demand = self.demands.get(id);
+            demand.is_none_or(|demand| !demand.kept.get() && demand.viewers.get() == 0)
+        };
+        self.pending_live
+            .borrow_mut()
+            .retain(|id, _| !is_unseen(id));
+        let unseen: Vec<_> = {
+            let topics = self.topics.borrow();
+            let unseen = topics.iter().filter(|(id, _)| is_unseen(id));
+            unseen.map(|(_, entry)| entry.clone()).collect()
+        };
+        for entry in unseen {
+            entry.show(None, cx);
         }
-    }
-
-    pub fn loader(&self) -> MomentLoader {
-        let topics = self.topics.iter();
-        MomentLoader(topics.map(|(id, entry)| (*id, entry.loader())).collect())
     }
 
     /// Shows a past moment in every topic, unless the hub has gone back to live meanwhile.
@@ -231,35 +256,89 @@ impl Hub {
         if self.live.get() {
             return;
         }
+        {
+            let mut last = self.last_moment.borrow_mut();
+            for (id, snapshot) in &moment {
+                last.insert(*id, snapshot.clone());
+            }
+        }
         for (id, snapshot) in moment {
-            if let Some(entry) = self.topics.get(&id) {
+            let entry = self.topics.borrow().get(&id).cloned();
+            if let Some(entry) = entry {
                 entry.show(snapshot, cx);
             }
         }
     }
 
-    /// Re-renders the calling view on every new `T`, and keeps its collector running, until the
-    /// returned value is dropped.
+    /// Shows that nothing is known, in every topic, unless the hub has gone back to live meanwhile.
+    pub fn show_nothing(&self, cx: &mut App) {
+        let topics = self.backend.topics().into_iter();
+        self.show(topics.map(|id| (id, None)).collect(), cx);
+    }
+
+    /// Like [`Hub::subscribe`], but returns `None` if the backend does not provide `T`.
+    pub fn try_subscribe<T: Recordable>(
+        &self,
+        cx: &mut Context<impl Sized + 'static>,
+    ) -> Option<TopicSubscription<T>> {
+        let id = TypeId::of::<T>();
+        if !self.backend.has_topic(id) {
+            return None;
+        }
+        let entry = self.entry_or_init::<T>(cx);
+        Some(TopicSubscription {
+            topic: entry.topic.clone(),
+            _observer: cx.observe(&entry.topic, |_, _, cx| cx.notify()),
+            _viewer: Viewer::new(entry.demand.clone()),
+        })
+    }
+
+    /// Re-renders the calling view on every new `T`, and keeps its topic wanted, until the returned
+    /// value is dropped.
     ///
     /// # Panics
-    /// If no collector produces `T`.
+    /// If the backend does not provide `T`.
     pub fn subscribe<T: Recordable>(
         &self,
         cx: &mut Context<impl Sized + 'static>,
     ) -> TopicSubscription<T> {
-        let entry = self.entry::<T>();
-        TopicSubscription {
-            topic: entry.topic.clone(),
-            _observer: cx.observe(&entry.topic, |_, _, cx| cx.notify()),
-            _viewer: Viewer::new(entry.demand.clone()),
-        }
+        self.try_subscribe(cx)
+            .unwrap_or_else(|| panic!("no collector registered for {}", type_name::<T>()))
     }
 
-    fn entry<T: Recordable>(&self) -> &TypedEntry<T> {
-        self.topics
-            .get(&TypeId::of::<T>())
-            .and_then(|entry| entry.as_any().downcast_ref())
-            .unwrap_or_else(|| panic!("no collector registered for {}", type_name::<T>()))
+    fn entry_or_init<T: Recordable>(&self, cx: &mut App) -> Rc<TypedEntry<T>> {
+        let id = TypeId::of::<T>();
+        if let Some(existing) = self.topics.borrow().get(&id).cloned() {
+            return existing
+                .as_any()
+                .downcast_ref::<TypedEntry<T>>()
+                .map(|entry| {
+                    Rc::new(TypedEntry {
+                        topic: entry.topic.clone(),
+                        demand: entry.demand.clone(),
+                    })
+                })
+                .expect("topic TypeId matches TypedEntry<T>");
+        }
+        let latest = if !self.live.get() {
+            self.last_moment
+                .borrow()
+                .get(&id)
+                .cloned()
+                .flatten()
+                .and_then(|snapshot| snapshot.downcast::<T>().ok())
+        } else {
+            self.pending_live
+                .borrow_mut()
+                .remove(&id)
+                .and_then(|snapshot| snapshot.downcast::<T>().ok())
+        };
+        let entry = Rc::new(TypedEntry {
+            topic: cx.new(|_| Topic { latest }),
+            demand: self.demands[&id].clone(),
+        });
+        self.topics.borrow_mut().insert(id, entry.clone());
+        entry
     }
 }
 
@@ -267,7 +346,7 @@ impl Hub {
 pub struct TopicSubscription<T: Recordable> {
     topic: Entity<Topic<T>>,
     _observer: Subscription,
-    _viewer: Viewer<T>,
+    _viewer: Viewer,
 }
 
 impl<T: Recordable> TopicSubscription<T> {
@@ -281,7 +360,7 @@ impl<T: Recordable> TopicSubscription<T> {
 pub mod testing {
     use std::time::Duration;
 
-    use monitor_core::{Failure, LoadFailure};
+    use monitor_core::{Collector, Failure, LoadFailure};
 
     use super::*;
 
@@ -308,33 +387,53 @@ pub mod testing {
 
     impl Hub {
         /// Stands in for the bridge task, so tests decide when snapshots arrive.
-        pub fn deliver_next(&self, wakes: &WakeReceiver, cx: &mut App) -> TypeId {
-            let id = wakes.recv_blocking().expect("the engine is running");
-            self.apply(id, cx);
-            id
+        pub fn deliver_next(&self, events: &EventReceiver, cx: &mut App) -> TypeId {
+            loop {
+                match events.recv_blocking().expect("the backend is running") {
+                    BackendEvent::Updated(id) => {
+                        self.apply(id, cx);
+                        return id;
+                    }
+                    BackendEvent::Connection(state) => self.set_connection(state, cx),
+                }
+            }
+        }
+
+        /// Delivers a single [`BackendEvent`], including connection state transitions.
+        pub fn deliver_event(&self, events: &EventReceiver, cx: &mut App) -> BackendEvent {
+            let event = events.recv_blocking().expect("the backend is running");
+            self.handle_event(event.clone(), cx);
+            event
         }
 
         /// Shows a snapshot in its own topic. Only while the hub is not live.
         pub fn show_one<T: Recordable>(&self, snapshot: T, cx: &mut App) {
-            self.show(vec![(TypeId::of::<T>(), Some(Box::new(snapshot)))], cx);
+            self.show(vec![(TypeId::of::<T>(), Some(Arc::new(snapshot)))], cx);
         }
 
         pub fn subscriber_count<T: Recordable>(&self) -> usize {
-            self.entry::<T>().demand.handle.subscriber_count()
+            self.backend.subscriber_count(TypeId::of::<T>())
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{IntoElement, Render, StyleRefinement, TestAppContext, Window, div};
-    use monitor_core::{Decoder, Encoder, Failure, LoadFailure};
-    use monitor_history::Limits;
+    use std::{
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
 
-    use std::time::{Duration, Instant};
+    use gpui::{IntoElement, Render, StyleRefinement, TestAppContext, Window, div};
+    use monitor_core::{Collector, Decoder, Encoder, Failure, LoadFailure, Timestamp};
+    use monitor_history::{Limits, Recorder};
 
     use super::{testing::Fixed, *};
-    use crate::{config::AppConfig, time_machine::TimeMachine};
+    use crate::{
+        backend::{HistoryError, LocalBackend, Overview, Survey},
+        config::AppConfig,
+        time_machine::TimeMachine,
+    };
 
     #[derive(Clone, Debug, PartialEq)]
     struct A(u32);
@@ -399,11 +498,12 @@ mod tests {
     fn an_update_renders_only_the_views_on_that_topic(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let recorder = Recorder::open(dir.path().into(), Limits::default());
-        let (mut engine, wakes) = Engine::new();
+        let mut builder = LocalBackend::builder(recorder);
+        builder.register(Fixed(A(1)));
+        builder.register(Fixed(B(2)));
+        let (backend, events) = builder.build();
         let hub = cx.update(|cx| {
-            let mut hub = Hub::default();
-            hub.register(&mut engine, &recorder, Fixed(A(1)), cx);
-            hub.register(&mut engine, &recorder, Fixed(B(2)), cx);
+            let hub = Hub::new(backend, cx);
             cx.set_global(hub.clone());
             hub
         });
@@ -419,7 +519,7 @@ mod tests {
                 a.read_with(cx, |a, _| a.renders),
                 b.read_with(cx, |b, _| b.renders),
             );
-            let id = cx.update(|_, cx| hub.deliver_next(&wakes, cx));
+            let id = cx.update(|_, cx| hub.deliver_next(&events, cx));
             cx.run_until_parked();
             let after = (
                 a.read_with(cx, |a, _| a.renders),
@@ -476,16 +576,17 @@ mod tests {
     fn travels_to_a_recorded_moment_and_back(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let recorder = Recorder::open(dir.path().into(), Limits::default());
-        let timeline = recorder.timeline().clone();
-        let (mut engine, _wakes) = Engine::new();
+        let mut builder = LocalBackend::builder(recorder);
+        builder.register(Counting(0));
+        let (backend, _events) = builder.build();
+        let timeline = backend.timeline().clone();
         let id = TypeId::of::<A>();
         let hub = cx.update(|cx| {
             monitor_design::init(cx);
             AppConfig::init(AppConfig::default(), cx);
-            let mut hub = Hub::default();
-            hub.register(&mut engine, &recorder, Counting(0), cx);
+            let hub = Hub::new(backend.clone(), cx);
             cx.set_global(hub.clone());
-            TimeMachine::init(recorder, cx);
+            TimeMachine::init(cx);
             hub
         });
         // Recording needs no viewer.
@@ -530,5 +631,220 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(machine.read_with(cx, |machine, _| machine.moment()), None);
         assert_eq!(hub.subscriber_count::<A>(), 1);
+    }
+
+    struct MockRemoteBackend {
+        slot: Mutex<Option<AnySnapshot>>,
+        wanted: Mutex<bool>,
+        /// Without one, there is history.
+        history_error: Mutex<Option<HistoryError>>,
+    }
+
+    impl Backend for MockRemoteBackend {
+        fn connection_state(&self) -> ConnectionState {
+            ConnectionState::Connecting
+        }
+
+        fn is_read_only(&self) -> bool {
+            true
+        }
+
+        fn has_topic(&self, topic: TypeId) -> bool {
+            topic == TypeId::of::<A>()
+        }
+
+        fn topics(&self) -> Vec<TypeId> {
+            vec![TypeId::of::<A>()]
+        }
+
+        fn set_topic_wanted(&self, topic: TypeId, wanted: bool) {
+            if topic == TypeId::of::<A>() {
+                *self.wanted.lock().unwrap() = wanted;
+            }
+        }
+
+        fn set_recording(&self, _: bool) {}
+
+        fn take_latest(&self, topic: TypeId) -> Option<AnySnapshot> {
+            (topic == TypeId::of::<A>())
+                .then(|| self.slot.lock().unwrap().take())
+                .flatten()
+        }
+
+        fn history_start(&self) -> Option<Timestamp> {
+            Some(Timestamp(1000))
+        }
+
+        fn restore_moment(&self, _: Timestamp) -> Result<Moment, HistoryError> {
+            let recorded: AnySnapshot = Arc::new(A(7));
+            match self.history_error.lock().unwrap().clone() {
+                Some(error) => Err(error),
+                None => Ok(vec![(TypeId::of::<A>(), Some(recorded))]),
+            }
+        }
+
+        fn survey(&self, _: Survey) -> Result<Overview, HistoryError> {
+            Err(HistoryError::Unavailable("not part of the test".into()))
+        }
+
+        fn can_configure_sources(&self) -> bool {
+            false
+        }
+
+        fn list_sources(&self) -> Result<monitor_core::SourcesList, crate::backend::SourcesError> {
+            Ok(monitor_core::SourcesList::default())
+        }
+
+        fn upsert_source(
+            &self,
+            _: Option<String>,
+            _: monitor_core::SourceSpec,
+        ) -> Result<String, crate::backend::SourcesError> {
+            Err(crate::backend::SourcesError::Rejected("read-only".into()))
+        }
+
+        fn delete_source(&self, _: String) -> Result<(), crate::backend::SourcesError> {
+            Err(crate::backend::SourcesError::Rejected("read-only".into()))
+        }
+
+        fn test_source(
+            &self,
+            _: monitor_core::SourceSpec,
+        ) -> Result<monitor_core::SourceProbeResult, crate::backend::SourcesError> {
+            Err(crate::backend::SourcesError::Disconnected("offline".into()))
+        }
+
+        fn subscriber_count(&self, topic: TypeId) -> usize {
+            usize::from(topic == TypeId::of::<A>() && *self.wanted.lock().unwrap())
+        }
+    }
+
+    #[gpui::test]
+    fn a_mock_backend_drives_connection_state_and_snapshots(cx: &mut TestAppContext) {
+        let (tx, rx) = async_channel::unbounded();
+        let events = EventReceiver::Channel(rx);
+        let backend = Arc::new(MockRemoteBackend {
+            slot: Mutex::new(None),
+            wanted: Mutex::new(false),
+            history_error: Mutex::new(Some(HistoryError::Disconnected("ssh closed".into()))),
+        });
+        let hub = cx.update(|cx| {
+            monitor_design::init(cx);
+            AppConfig::init(AppConfig::default(), cx);
+            let hub = Hub::new(backend.clone(), cx);
+            cx.set_global(hub.clone());
+            TimeMachine::init(cx);
+            hub
+        });
+        assert!(hub.is_read_only());
+        assert_eq!(
+            cx.update(|cx| hub.connection_state(cx)),
+            ConnectionState::Connecting
+        );
+
+        let (probe, cx) = cx.add_window_view(|_, cx| Probe::<A>::new(cx));
+        cx.run_until_parked();
+        assert_eq!(hub.subscriber_count::<A>(), 1);
+        assert!(cx.update(|_, cx| {
+            let sub = cx.new(|cx| hub.try_subscribe::<B>(cx));
+            sub.read(cx).is_none()
+        }));
+
+        tx.send_blocking(BackendEvent::Connection(ConnectionState::Connected))
+            .unwrap();
+        assert_eq!(
+            cx.update(|_, cx| hub.deliver_event(&events, cx)),
+            BackendEvent::Connection(ConnectionState::Connected)
+        );
+        assert_eq!(
+            cx.update(|_, cx| hub.connection_state(cx)),
+            ConnectionState::Connected
+        );
+
+        *backend.slot.lock().unwrap() = Some(Arc::new(A(42)));
+        tx.send_blocking(BackendEvent::Updated(TypeId::of::<A>()))
+            .unwrap();
+        cx.update(|_, cx| hub.deliver_next(&events, cx));
+        cx.run_until_parked();
+        let latest = probe.read_with(cx, |probe, cx| probe.subscription.latest(cx));
+        assert_eq!(latest.as_deref(), Some(&A(42)));
+
+        let machine = cx.update(|_, cx| TimeMachine::global(cx));
+        machine.update(cx, |machine, cx| machine.go_to(Timestamp(1000), cx));
+        cx.run_until_parked();
+        let error = machine.read_with(cx, |machine, _| machine.load_error().cloned());
+        assert_eq!(error, Some(HistoryError::Disconnected("ssh closed".into())));
+
+        tx.send_blocking(BackendEvent::Connection(ConnectionState::Disconnected(
+            "eof".into(),
+        )))
+        .unwrap();
+        cx.update(|_, cx| hub.deliver_event(&events, cx));
+        assert_eq!(
+            cx.update(|_, cx| hub.connection_state(cx)),
+            ConnectionState::Disconnected("eof".into())
+        );
+
+        // Once the connection is back, the moment that could not be loaded is.
+        *backend.history_error.lock().unwrap() = None;
+        machine.update(cx, |machine, cx| machine.retry(cx));
+        cx.run_until_parked();
+        let error = machine.read_with(cx, |machine, _| machine.load_error().cloned());
+        assert_eq!(error, None);
+        let shown = probe.read_with(cx, |probe, cx| probe.subscription.latest(cx));
+        assert_eq!(shown.as_deref(), Some(&A(7)));
+    }
+
+    #[gpui::test]
+    fn a_topic_recorded_before_any_view_opens_still_updates_live(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Recorder::open(dir.path().into(), Limits::default());
+        let mut builder = LocalBackend::builder(recorder);
+        builder.register(Counting(0));
+        builder.register(Fixed(B(7)));
+        let (backend, events) = builder.build();
+        let hub = cx.update(|cx| {
+            monitor_design::init(cx);
+            AppConfig::init(AppConfig::default(), cx);
+            let hub = Hub::new(backend.clone(), cx);
+            cx.set_global(hub.clone());
+            TimeMachine::init(cx);
+            hub
+        });
+
+        // Drain initial wakes for both topics while no view has subscribed yet.
+        let mut seen_a = false;
+        let mut seen_b = false;
+        while !(seen_a && seen_b) {
+            let id = cx.update(|cx| hub.deliver_next(&events, cx));
+            seen_a |= id == TypeId::of::<A>();
+            seen_b |= id == TypeId::of::<B>();
+        }
+
+        // Opening A later immediately shows the buffered snapshot, and future wakes keep arriving.
+        let (probe_a, cx) = cx.add_window_view(|_, cx| Probe::<A>::new(cx));
+        let first_a = probe_a
+            .read_with(cx, |probe, cx| probe.subscription.latest(cx))
+            .expect("buffered live snapshot for A")
+            .0;
+        assert!(first_a >= 1);
+        loop {
+            let id = cx.update(|_, cx| hub.deliver_next(&events, cx));
+            if id == TypeId::of::<A>() {
+                break;
+            }
+        }
+        let next_a = probe_a
+            .read_with(cx, |probe, cx| probe.subscription.latest(cx))
+            .expect("updated live snapshot for A")
+            .0;
+        assert!(next_a > first_a);
+
+        // Returning from the past drains unsubscribed topics too.
+        cx.update(|_, cx| hub.set_live(false, cx));
+        cx.update(|_, cx| hub.set_live(true, cx));
+        let (probe_b, cx) = cx.add_window_view(|_, cx| Probe::<B>::new(cx));
+        let latest_b = probe_b.read_with(cx, |probe, cx| probe.subscription.latest(cx));
+        assert_eq!(latest_b.as_deref(), Some(&B(7)));
     }
 }

@@ -388,12 +388,10 @@ impl TemperatureSource for DiskTemperature {
     const NAME: &'static str = "DiskTemperature";
     /// A line for each minute.
     const AXES: Axes = Axes {
+        values: Axes::CELSIUS.values,
         every: (60 / SsdSnapshot::EVERY.as_secs()) as usize,
-        age: |samples| {
-            let seconds = samples as u64 * SsdSnapshot::EVERY.as_secs();
-            format!("{} min", seconds / 60).into()
-        },
-        ..Axes::CELSIUS
+        seconds: SsdSnapshot::EVERY.as_secs() as usize,
+        age: |seconds| format!("{} min", seconds / 60).into(),
     };
 
     fn new(cx: &mut Context<TemperatureChart<Self>>) -> Self {
@@ -480,12 +478,15 @@ impl Render for VolumeBars {
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext, size};
-    use monitor_core::{SsdHealth, WakeReceiver};
+    use monitor_core::SsdHealth;
 
     use super::*;
-    use crate::views::{
-        RootView,
-        testing::{click, fake_app, fake_disks, fake_ssds, take_renders},
+    use crate::{
+        backend::EventReceiver,
+        views::{
+            RootView,
+            testing::{click, fake_app, fake_disks, fake_ssds, take_renders},
+        },
     };
 
     fn show_page(cx: &mut TestAppContext) {
@@ -493,9 +494,9 @@ mod tests {
     }
 
     /// The page needs both of its topics.
-    fn deliver(hub: &Hub, wakes: &WakeReceiver, cx: &mut VisualTestContext) {
+    fn deliver(hub: &Hub, events: &EventReceiver, cx: &mut VisualTestContext) {
         for _ in 0..2 {
-            cx.update(|_, cx| hub.deliver_next(wakes, cx));
+            cx.update(|_, cx| hub.deliver_next(events, cx));
         }
         cx.run_until_parked();
     }

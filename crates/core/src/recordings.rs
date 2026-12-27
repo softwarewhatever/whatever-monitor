@@ -7,15 +7,16 @@ use crate::{
     CollectorFailures, CompressedMemory, ContainerInfo, ContainerState, CoreClock, CoreUsage,
     CpuHistory, CpuInfo, CpuSensors, CpuSnapshot, CpuUsage, Decoder, Disk, DiskActivity,
     DiskConnection, DiskHistory, DiskInfo, DiskKind, DiskSnapshot, DiskTraffic, Display,
-    DockerSnapshot, DockerStatus, Encoder, Failure, FailureCause, FirmwareInfo, Gpu, GpuClocks,
-    GpuEngines, GpuHistory, GpuInfo, GpuMemory, GpuReadings, GpuSnapshot, History, ImageInfo,
-    KeeperStatus, Lines, LoadAverage, LoadFailureSnapshot, MemoryDetails, MemoryHistory,
-    MemoryInfo, MemoryModule, MemoryRates, MemorySnapshot, MemoryTimings, NetworkAdapter,
-    NetworkAdapterInfo, NetworkHistory, NetworkRates, NetworkShare, NetworkSnapshot, NetworkTotal,
-    PcieLink, PcieLinks, Pressure, ProcessInfo, ProcessListSnapshot, ProcessState, Recordable, Ssd,
-    SsdHealth, SsdInfo, SsdSnapshot, SsdWarning, SystemInfo, SystemSnapshot, TemperatureHistory,
-    Temperatures, Timestamp, TrafficChart, TrafficHistorySnapshot, TrafficKeeper, TrafficPeriod,
-    VideoUsage, Volume, VolumeSpace, VramKind,
+    DockerSnapshot, DockerStatus, Encoder, ExternalSourcesSnapshot, Failure, FailureCause,
+    FirmwareInfo, Gpu, GpuClocks, GpuEngines, GpuHistory, GpuInfo, GpuMemory, GpuReadings,
+    GpuSnapshot, History, ImageInfo, KeeperStatus, Lines, LoadAverage, LoadFailureSnapshot,
+    MemoryDetails, MemoryHistory, MemoryInfo, MemoryModule, MemoryRates, MemorySnapshot,
+    MemoryTimings, MetricKind, NetworkAdapter, NetworkAdapterInfo, NetworkHistory, NetworkRates,
+    NetworkShare, NetworkSnapshot, NetworkTotal, PcieLink, PcieLinks, Pressure, ProcessInfo,
+    ProcessListSnapshot, ProcessState, Recordable, SOURCE_HISTORY_LEN, SourceHealth, SourceMetric,
+    SourceReading, Ssd, SsdHealth, SsdInfo, SsdSnapshot, SsdWarning, SystemInfo, SystemSnapshot,
+    TemperatureHistory, Temperatures, Timestamp, TrafficChart, TrafficHistorySnapshot,
+    TrafficKeeper, TrafficPeriod, VideoUsage, Volume, VolumeSpace, VramKind,
 };
 
 impl Recordable for CpuSnapshot {
@@ -1214,6 +1215,188 @@ fn state_letter(state: ProcessState) -> u32 {
     letter.into()
 }
 
+type SeriesKey = (String, String, Vec<(String, String)>);
+
+impl Recordable for ExternalSourcesSnapshot {
+    const NAME: &'static str = "external_sources";
+    const VERSION: u16 = 1;
+    const RECORD_EVERY: Duration = Duration::from_secs(5);
+    const LOOKBACK: Duration = Duration::from_secs(300);
+
+    fn encode(&self, out: &mut Encoder) {
+        out.list(&self.sources, |out, source| {
+            out.text(&source.id);
+            out.text(&source.name);
+            out.option(source.preset.as_deref(), Encoder::text);
+            out.text(&source.url);
+            out.integer(source.interval_secs.into());
+            match &source.health {
+                SourceHealth::Up {
+                    scraped_at,
+                    latency_ms,
+                    truncated,
+                } => {
+                    out.integer(0);
+                    out.integer(scraped_at.0);
+                    out.integer((*latency_ms).into());
+                    out.flag(*truncated);
+                }
+                SourceHealth::Down { scraped_at, reason } => {
+                    out.integer(1);
+                    out.integer(scraped_at.0);
+                    out.text(reason);
+                }
+                SourceHealth::Disabled => {
+                    out.integer(2);
+                }
+            }
+            // The others are only there for their history, which `restore` rebuilds.
+            let measured = source.metrics.iter();
+            let measured: Vec<_> = measured
+                .filter_map(|metric| Some((metric, metric.value?)))
+                .collect();
+            out.list(&measured, |out, (metric, value)| {
+                out.text(&metric.name);
+                out.option(metric.help.as_deref(), Encoder::text);
+                out.integer(match metric.kind {
+                    MetricKind::Counter => 0,
+                    MetricKind::Gauge => 1,
+                });
+                out.list(&metric.labels, |out, (k, v)| {
+                    out.text(k);
+                    out.text(v);
+                });
+                out.f64(*value);
+                out.option(metric.rate, Encoder::f64);
+            });
+        });
+    }
+
+    fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
+        if version != 1 {
+            return None;
+        }
+        let sources = input.list(|input| {
+            let id = input.text()?.to_owned();
+            let name = input.text()?.to_owned();
+            let preset = input.option(|i| i.text().map(str::to_owned))?;
+            let url = input.text()?.to_owned();
+            let interval_secs = input.small_integer()?;
+            let health = match input.integer()? {
+                0 => SourceHealth::Up {
+                    scraped_at: Timestamp(input.integer()?),
+                    latency_ms: input.small_integer()?,
+                    truncated: input.flag()?,
+                },
+                1 => SourceHealth::Down {
+                    scraped_at: Timestamp(input.integer()?),
+                    reason: input.text()?.to_owned(),
+                },
+                2 => SourceHealth::Disabled,
+                _ => return None,
+            };
+            let metrics = input.list(|input| {
+                let name = input.text()?.to_owned();
+                let help = input.option(|i| i.text().map(str::to_owned))?;
+                let kind = match input.integer()? {
+                    0 => MetricKind::Counter,
+                    1 => MetricKind::Gauge,
+                    _ => return None,
+                };
+                let labels = input.list(|i| Some((i.text()?.to_owned(), i.text()?.to_owned())))?;
+                let value = Some(input.f64()?);
+                let rate = input.option(Decoder::f64)?;
+                Some(SourceMetric {
+                    name,
+                    help,
+                    kind,
+                    labels,
+                    value,
+                    rate,
+                    history: [].into(),
+                    history_end: 0,
+                })
+            })?;
+            Some(SourceReading {
+                id,
+                name,
+                preset,
+                url,
+                interval_secs,
+                health,
+                metrics,
+            })
+        })?;
+        Some(Self { sources })
+    }
+
+    fn restore(mut records: Vec<(Timestamp, Self)>) -> Option<Self> {
+        use std::collections::HashMap;
+
+        let (_, mut latest) = records.pop()?;
+        let recorded = records.len();
+        let start = recorded.saturating_sub(SOURCE_HISTORY_LEN - 1);
+        let mut series_history: HashMap<SeriesKey, Vec<Option<f32>>> = HashMap::new();
+        // By source: what it measured when it was last up.
+        let mut last_up: HashMap<String, Vec<SourceMetric>> = HashMap::new();
+
+        for (index, (_, snap)) in records.into_iter().skip(start).enumerate() {
+            for source in snap.sources {
+                for metric in &source.metrics {
+                    let key = (
+                        source.id.clone(),
+                        metric.name.clone(),
+                        metric.labels.clone(),
+                    );
+                    let samples = series_history.entry(key).or_default();
+                    // Whatever is missing, as while the source was off or down, is a gap.
+                    samples.resize(index, None);
+                    samples.push(metric.plot_value());
+                }
+                match source.health {
+                    SourceHealth::Up { .. } => {
+                        last_up.insert(source.id, source.metrics);
+                    }
+                    SourceHealth::Down { .. } => {}
+                    // Its charts start over.
+                    SourceHealth::Disabled => {
+                        last_up.remove(&source.id);
+                    }
+                }
+            }
+        }
+
+        let recorded = recorded.min(SOURCE_HISTORY_LEN - 1);
+        for source in &mut latest.sources {
+            if matches!(source.health, SourceHealth::Down { .. }) {
+                let known = last_up.remove(&source.id).unwrap_or_default();
+                source.metrics = known.into_iter().map(SourceMetric::unmeasured).collect();
+            }
+            for metric in &mut source.metrics {
+                let key = (
+                    source.id.clone(),
+                    metric.name.clone(),
+                    metric.labels.clone(),
+                );
+                let mut samples = series_history.remove(&key).unwrap_or_default();
+                samples.resize(recorded, None);
+                samples.push(metric.plot_value());
+                if samples.len() > SOURCE_HISTORY_LEN {
+                    let drop_count = samples.len() - SOURCE_HISTORY_LEN;
+                    samples.drain(0..drop_count);
+                }
+                metric.history_end = samples.len() as u64;
+                metric.history = samples.into();
+            }
+            source
+                .metrics
+                .retain(|metric| metric.value.is_some() || metric.has_history());
+        }
+
+        Some(latest)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -2220,5 +2403,102 @@ mod tests {
         let ram = restored.history.get(MemoryMetric::Ram).unwrap();
         assert_eq!(**ram, [Some(10.), Some(20.), None, Some(30.)]);
         assert_eq!(restored.history_end, 4);
+    }
+
+    #[test]
+    fn external_sources_round_trip_and_restore_history() {
+        let make_snap = |ts_ms: u64, val: f64, rate: Option<f64>| ExternalSourcesSnapshot {
+            sources: vec![SourceReading {
+                id: "pg".into(),
+                name: "PostgreSQL".into(),
+                preset: Some("postgres".into()),
+                url: "http://127.0.0.1:9187/metrics".into(),
+                interval_secs: 5,
+                health: SourceHealth::Up {
+                    scraped_at: Timestamp(ts_ms),
+                    latency_ms: 4,
+                    truncated: false,
+                },
+                metrics: vec![
+                    SourceMetric {
+                        name: "pg_up".into(),
+                        help: Some("Whether postgres is up".into()),
+                        kind: MetricKind::Gauge,
+                        labels: vec![],
+                        value: Some(1.0),
+                        rate: None,
+                        history: [].into(),
+                        history_end: 0,
+                    },
+                    SourceMetric {
+                        name: "pg_stat_database_xact_commit".into(),
+                        help: None,
+                        kind: MetricKind::Counter,
+                        labels: vec![("datname".into(), "app".into())],
+                        value: Some(val),
+                        rate,
+                        history: [].into(),
+                        history_end: 0,
+                    },
+                ],
+            }],
+        };
+
+        let original = make_snap(10_000, 1234.5, Some(12.5));
+        let mut enc = Encoder::default();
+        original.encode(&mut enc);
+        let bytes = enc.into_bytes();
+        let decoded = ExternalSourcesSnapshot::decode(
+            ExternalSourcesSnapshot::VERSION,
+            &mut Decoder::new(&bytes),
+        )
+        .unwrap();
+        assert_eq!(decoded, original);
+
+        let restored = ExternalSourcesSnapshot::restore(vec![
+            (Timestamp(1_000), make_snap(1_000, 100.0, None)),
+            (Timestamp(6_000), make_snap(6_000, 150.0, Some(10.0))),
+            (Timestamp(11_000), make_snap(11_000, 225.0, Some(15.0))),
+        ])
+        .unwrap();
+        let counter = &restored.sources[0].metrics[1];
+        assert_eq!(*counter.history, [None, Some(10.0), Some(15.0)]);
+        assert_eq!(counter.history_end, 3);
+
+        // While the source was down, there is a gap.
+        let mut down = make_snap(6_000, 0.0, None);
+        down.sources[0].metrics.clear();
+        let restored = ExternalSourcesSnapshot::restore(vec![
+            (Timestamp(1_000), make_snap(1_000, 100.0, Some(5.0))),
+            (Timestamp(6_000), down),
+            (Timestamp(11_000), make_snap(11_000, 225.0, Some(15.0))),
+        ])
+        .unwrap();
+        let counter = &restored.sources[0].metrics[1];
+        assert_eq!(*counter.history, [Some(5.0), None, Some(15.0)]);
+
+        // What it measured before it went down is still there to see, but has no value now.
+        let down = |ts_ms: u64| {
+            let mut down = make_snap(ts_ms, 0.0, None);
+            down.sources[0].metrics.clear();
+            down.sources[0].health = SourceHealth::Down {
+                scraped_at: Timestamp(ts_ms),
+                reason: "refused".into(),
+            };
+            down
+        };
+        let restored = ExternalSourcesSnapshot::restore(vec![
+            (Timestamp(1_000), make_snap(1_000, 100.0, Some(5.0))),
+            (Timestamp(6_000), down(6_000)),
+            (Timestamp(11_000), down(11_000)),
+        ])
+        .unwrap();
+        let counter = &restored.sources[0].metrics[1];
+        assert_eq!(*counter.history, [Some(5.0), None, None]);
+        assert_eq!((counter.value, counter.rate), (None, None));
+        // It is not recorded again: each record has only what was measured then.
+        assert!(round_trip(&restored).sources[0].metrics.is_empty());
+        let long_gone = ExternalSourcesSnapshot::restore(vec![(Timestamp(1), down(1))]);
+        assert!(long_gone.unwrap().sources[0].metrics.is_empty());
     }
 }

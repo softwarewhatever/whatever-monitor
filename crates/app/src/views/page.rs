@@ -24,9 +24,11 @@ use super::{
     network::{NetworkChart, NetworkPage},
     processes::ProcessesPage,
     sidebar::{PagePreview, Summary},
+    source_chart,
+    sources::SourcesPage,
     system::SystemPage,
 };
-use crate::{config::AppConfig, layout::Page};
+use crate::{config::AppConfig, hub::Hub, layout::Page};
 
 impl Page {
     pub fn label(self) -> &'static str {
@@ -41,6 +43,7 @@ impl Page {
             Self::Apps => "Apps",
             Self::Processes => "Processes",
             Self::Docker => "Docker",
+            Self::Sources => "Sources",
             Self::Failures => "Failures",
         }
     }
@@ -65,6 +68,7 @@ impl Page {
             Self::Apps => "blocks",
             Self::Processes => "layers",
             Self::Docker => "box",
+            Self::Sources => "plug",
             Self::Failures => "alert",
         }
     }
@@ -82,6 +86,7 @@ impl Page {
             Self::Apps => ShapeName::Flower,
             Self::Processes => ShapeName::Pentagon,
             Self::Docker => ShapeName::Clover8,
+            Self::Sources => ShapeName::Cookie7,
             Self::Failures => ShapeName::Cookie9,
         }
     }
@@ -98,18 +103,20 @@ impl Page {
             Self::Apps => cx.new(AppsPage::new).into(),
             Self::Processes => cx.new(ProcessesPage::new).into(),
             Self::Docker => cx.new(DockerPage::new).into(),
+            Self::Sources => cx.new(SourcesPage::new).into(),
             Self::Failures => cx.new(FailuresPage::new).into(),
         }
     }
 
-    /// Its base chart and reading, for the expanded sidebar. `None` if it has no chart.
-    pub fn preview(self, cx: &mut App) -> Option<AnyView> {
+    /// Its base chart and reading of any machine, for the expanded sidebar. `None` if it has no chart.
+    pub fn preview(self, hub: &Hub, cx: &mut App) -> Option<AnyView> {
         Some(match self {
-            Self::Cpu => PagePreview::build(self, cpu::summary, cx),
-            Self::Memory => PagePreview::build(self, Summary::of_chart::<MemoryChart>, cx),
-            Self::Gpu => PagePreview::build(self, Summary::of_chart::<GpuChart>, cx),
-            Self::Disks => PagePreview::build(self, Summary::of_chart::<DiskChart>, cx),
-            Self::Network => PagePreview::build(self, Summary::of_chart::<NetworkChart>, cx),
+            Self::Cpu => PagePreview::build(self, cpu::summary, hub, cx),
+            Self::Memory => PagePreview::build(self, Summary::of_chart::<MemoryChart>, hub, cx),
+            Self::Gpu => PagePreview::build(self, Summary::of_chart::<GpuChart>, hub, cx),
+            Self::Disks => PagePreview::build(self, Summary::of_chart::<DiskChart>, hub, cx),
+            Self::Network => PagePreview::build(self, Summary::of_chart::<NetworkChart>, hub, cx),
+            Self::Sources => PagePreview::build(self, source_chart::summary, hub, cx),
             Self::System
             | Self::Expressiveness
             | Self::Apps

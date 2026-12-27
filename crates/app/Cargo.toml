@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+async-channel.workspace = true
 directories.workspace = true
 env_logger.workspace = true
 gpui.workspace = true
@@ -15,6 +16,9 @@ monitor-core.workspace = true
 monitor-design.workspace = true
 monitor-history.workspace = true
 monitor-linux.workspace = true
+monitor-protocol.workspace = true
+monitor-remote.workspace = true
+monitor-sources.workspace = true
 serde.workspace = true
 toml.workspace = true
 

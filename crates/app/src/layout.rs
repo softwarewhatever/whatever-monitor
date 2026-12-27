@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum Page {
     /// A bit of all the others, and what only the whole computer has.
     System,
-    /// Whatever the user puts there.
+    /// Whatever the user puts there, of any machine.
     Expressiveness,
     Cpu,
     Memory,
@@ -18,12 +18,14 @@ pub enum Page {
     Apps,
     Processes,
     Docker,
+    /// External Prometheus telemetry sources (`sources.d/*.toml`).
+    Sources,
     /// What could not be loaded for the others.
     Failures,
 }
 
 impl Page {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::System,
         Self::Expressiveness,
         Self::Cpu,
@@ -34,8 +36,31 @@ impl Page {
         Self::Apps,
         Self::Processes,
         Self::Docker,
+        Self::Sources,
         Self::Failures,
     ];
+
+    /// Those that are about one machine, so that each machine has them.
+    pub const OF_MACHINE: [Self; 11] = [
+        Self::System,
+        Self::Cpu,
+        Self::Memory,
+        Self::Gpu,
+        Self::Disks,
+        Self::Network,
+        Self::Apps,
+        Self::Processes,
+        Self::Docker,
+        Self::Sources,
+        Self::Failures,
+    ];
+
+    /// Those that are about all machines at once.
+    pub const GLOBAL: [Self; 1] = [Self::Expressiveness];
+
+    pub fn is_global(self) -> bool {
+        Self::GLOBAL.contains(&self)
+    }
 }
 
 /// One page, or two different ones side by side.
@@ -138,6 +163,13 @@ mod tests {
 
     fn pages(layout: Layout) -> Vec<Page> {
         layout.pages().collect()
+    }
+
+    #[test]
+    fn every_page_is_either_of_a_machine_or_global() {
+        for page in Page::ALL {
+            assert_ne!(Page::OF_MACHINE.contains(&page), page.is_global());
+        }
     }
 
     #[test]
