@@ -64,8 +64,10 @@ The colors come from a color you pick or from a picture, light or dark, and can 
 
 ## Install
 
-There are no published downloads yet, but one command builds a `.deb`, an `.rpm` and an AppImage for
-x86_64 into `target/packages`. It needs podman or docker:
+Newer versions than 0.1.0 have a `.deb`, an `.rpm`, an AppImage and a Flatpak for x86_64 in their
+[release](https://github.com/softwarewhatever/whatever-monitor/releases).
+
+One command also builds the first three into `target/packages`. It needs podman or docker:
 
 ```sh
 packaging/build.sh            # all of them
@@ -96,6 +98,18 @@ packages. To check a download, with all of them in one folder:
 gpg --import whatever-monitor.asc
 gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS
 ```
+
+### Publishing a release
+
+Pushing a tag that starts with `v` builds everything and publishes it. A push without one does not.
+
+1. Set the version in `Cargo.toml` and run `cargo check`, which updates `Cargo.lock`.
+2. In the metainfo file in `packaging`, add a `<release>` above the others and put the new tag in the
+   links to the screenshots.
+3. Run `packaging/check-version.sh`, commit and push.
+4. `git tag v0.2.0 && git push origin v0.2.0`
+
+If the tag is not of the version in those files, nothing is built or published.
 
 ## Run from source
 

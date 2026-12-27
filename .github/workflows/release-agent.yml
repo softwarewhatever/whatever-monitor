@@ -1,4 +1,8 @@
-name: Release Agent
+# Builds the agents and the packages, and publishes them as a GitHub release.
+#
+# Only a tag that starts with "v" publishes: `git push` alone does not. The tag has to be the version
+# in Cargo.toml, or nothing is built. Started by hand, it builds everything but publishes nothing.
+name: Release
 
 on:
   push:
@@ -7,14 +11,28 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    name: Build (${{ matrix.target }})
+  version:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare the tag and the files that name the version
+        run: |
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            packaging/check-version.sh "$GITHUB_REF_NAME"
+          else
+            packaging/check-version.sh
+          fi
+
+  agent:
+    name: Agent (${{ matrix.target }})
+    needs: version
     runs-on: ${{ matrix.runner }}
     strategy:
-      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
@@ -30,7 +48,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build static agent binary
-        run: cargo build --release --target ${{ matrix.target }} -p whatever-monitor-agent
+        run: cargo build --release --locked --target ${{ matrix.target }} -p whatever-monitor-agent
 
       - name: Strip and package artifact
         run: |
@@ -42,12 +60,65 @@ jobs:
         with:
           name: whatever-monitor-agent-${{ matrix.target }}
           path: whatever-monitor-agent-${{ matrix.target }}
+          if-no-files-found: error
+
+  packages:
+    name: deb, rpm and AppImage
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the packages
+        run: packaging/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            target/packages/*.deb
+            target/packages/*.rpm
+            target/packages/*.AppImage
+          if-no-files-found: error
+
+  flatpak:
+    name: Flatpak
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Flatpak and what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak
+          # Ubuntu does not let a program make a sandbox unless it has a profile for it.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive flathub org.flatpak.Builder \
+            org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//26.08
+
+      - name: Build the Flatpak
+        run: dbus-run-session -- packaging/flatpak/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: target/packages/*.flatpak
+          if-no-files-found: error
 
   release:
     name: Publish GitHub Release
-    needs: build
+    # All of them: a release never lacks a package because its build failed.
+    needs: [agent, packages, flatpak]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -57,15 +128,11 @@ jobs:
       - name: Generate SHA256SUMS
         run: |
           cd dist
-          sha256sum whatever-monitor-agent-* > SHA256SUMS
+          sha256sum whatever-monitor* > SHA256SUMS
           cat SHA256SUMS
 
-      # To keep source code private while serving public downloads, add a
-      # `repository: owner/whatever-monitor-releases` and `token: ${{ secrets.RELEASES_TOKEN }}`
-      # input below.
       - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/whatever-monitor-agent-*
-            dist/SHA256SUMS
+          files: dist/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
