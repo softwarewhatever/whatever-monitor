@@ -55,6 +55,10 @@ pub fn samples_between_ages(seconds_per_sample: usize) -> usize {
 
 pub fn age(seconds: usize) -> SharedString {
     match (seconds / 60, seconds % 60) {
+        (minutes, _) if minutes >= 60 => match (minutes / 60, minutes % 60) {
+            (hours, 0) => format!("{hours} h").into(),
+            (hours, minutes) => format!("{hours} h {minutes} min").into(),
+        },
         (0, seconds) => format!("{seconds} s").into(),
         (minutes, 0) => format!("{minutes} min").into(),
         (minutes, seconds) => format!("{minutes} min {seconds} s").into(),
@@ -156,8 +160,18 @@ mod tests {
 
     #[test]
     fn ages_are_round() {
-        for (seconds, first) in [(1, "10 s"), (5, "1 min"), (10, "2 min"), (30, "5 min")] {
+        for (seconds, first) in [
+            (1, "10 s"),
+            (5, "1 min"),
+            (10, "2 min"),
+            (15, "3 min"),
+            (30, "5 min"),
+            (60, "10 min"),
+            (360, "1 h"),
+            (1440, "4 h"),
+        ] {
             assert_eq!(age(samples_between_ages(seconds) * seconds), first);
         }
+        assert_eq!(age(6000), "1 h 40 min");
     }
 }

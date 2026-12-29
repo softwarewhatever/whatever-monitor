@@ -9,7 +9,7 @@ pub use crate::backend::{HistoryError, Overview, Survey};
 use crate::{
     backend::{Backend, Moment},
     config::AppConfig,
-    hub::Hub,
+    hub::{ChartsByTopic, Hub},
 };
 
 /// A machine whose hub goes to the past.
@@ -139,7 +139,7 @@ impl TimeMachine {
             if let Some(moment) = self.moment {
                 hub.set_live(false, cx);
                 // The present must not be next to the past while that loads.
-                hub.show_nothing(cx);
+                hub.show_nothing(moment, cx);
                 self.load(&hub, moment, cx);
             }
         }
@@ -232,9 +232,16 @@ impl TimeMachine {
             return;
         };
         let backend = hub.backend();
-        let load = cx
-            .background_executor()
-            .spawn(async move { backend.restore_moment(moment) });
+        let wanted = hub.wanted_charts();
+        let load = cx.background_executor().spawn(async move {
+            let snapshots = backend.restore_moment(moment)?;
+            // Without them, there still are those of the snapshots.
+            let charts = wanted.and_then(|(topics, slot)| {
+                let charts = backend.charts(&topics, moment, slot);
+                charts.ok()
+            });
+            Ok((snapshots, charts.unwrap_or_default()))
+        });
         let hub = hub.clone();
         traveler.loading = Some(cx.spawn(async move |this, cx| {
             let result = load.await;
@@ -247,7 +254,7 @@ impl TimeMachine {
         &mut self,
         hub: &Hub,
         moment: Timestamp,
-        result: Result<Moment, HistoryError>,
+        result: Result<(Moment, ChartsByTopic), HistoryError>,
         cx: &mut Context<Self>,
     ) {
         let traveler = self.travelers_mut().find(|it| it.hub.is_same(hub));
@@ -256,16 +263,16 @@ impl TimeMachine {
         };
         traveler.loading = None;
         match result {
-            Ok(loaded) => {
+            Ok((loaded, charts)) => {
                 traveler.load_error = None;
                 traveler.has_data = loaded.iter().any(|(_, snapshot)| snapshot.is_some());
-                hub.show(loaded, cx);
+                hub.show(moment, loaded, charts, cx);
             }
             Err(error) => {
                 traveler.load_error = Some(error);
                 traveler.has_data = false;
                 // What it still shows is of another moment.
-                hub.show_nothing(cx);
+                hub.show_nothing(moment, cx);
             }
         }
         cx.notify();

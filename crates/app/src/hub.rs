@@ -6,16 +6,124 @@ use std::{
     collections::HashMap,
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
-use gpui::{App, Context, Entity, Global, Subscription, prelude::*};
-use monitor_core::Recordable;
+use gpui::{App, Context, Entity, Global, Subscription, Task, prelude::*};
+use monitor_core::{ChartSpan, LongCharts, Recordable, Timestamp};
 
-use crate::backend::{AnySnapshot, Backend, BackendEvent, ConnectionState, EventReceiver, Moment};
+use crate::backend::{
+    AnySnapshot, Backend, BackendEvent, ConnectionState, EventReceiver, HistoryError, Moment,
+};
+
+/// The long charts of some topics.
+pub type ChartsByTopic = HashMap<TypeId, LongCharts>;
+
+/// When the charts of a snapshot are from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChartClock {
+    /// When the snapshot was, and with it the latest sample.
+    pub latest: Timestamp,
+    /// How long each sample stands for. `None` if they are as they were measured.
+    pub slot: Option<Duration>,
+    pub is_live: bool,
+}
+
+impl ChartClock {
+    /// From one sample to the next, if it is `natural` in the snapshot itself.
+    pub fn seconds(&self, natural: usize) -> usize {
+        self.slot.map_or(natural, |slot| slot.as_secs() as usize)
+    }
+}
 
 /// The latest snapshot of one type, observable by views.
 pub struct Topic<T> {
-    latest: Option<Arc<T>>,
+    /// As it came.
+    plain: Option<Arc<T>>,
+    /// What views get: the same, but with long charts if there are any.
+    shown: Option<Arc<T>>,
+    /// When it was.
+    time: Timestamp,
+    is_live: bool,
+    /// What its long charts are made of. `None` without them, also while they load.
+    charts: Option<LongCharts>,
+    /// What came since they are loading.
+    tail: Option<LongCharts>,
+    loading: Option<Task<()>>,
+}
+
+impl<T: Recordable> Topic<T> {
+    fn new(plain: Option<Arc<T>>, time: Timestamp, is_live: bool) -> Self {
+        Self {
+            shown: plain.clone(),
+            plain,
+            time,
+            is_live,
+            charts: None,
+            tail: None,
+            loading: None,
+        }
+    }
+
+    fn refresh(&mut self) {
+        let long = self.plain.as_ref().zip(self.charts.as_ref());
+        let long = long.and_then(|(plain, charts)| plain.with_charts(charts));
+        self.shown = long.map(Arc::new).or_else(|| self.plain.clone());
+    }
+
+    fn show_live(&mut self, plain: Option<Arc<T>>, time: Timestamp) {
+        if !self.is_live {
+            // They end at the past moment.
+            self.charts = None;
+        }
+        if let Some(plain) = &plain {
+            for charts in self.charts.iter_mut().chain(&mut self.tail) {
+                charts.add(time, plain.chart_values());
+            }
+        }
+        self.plain = plain;
+        self.time = time;
+        self.is_live = true;
+        self.refresh();
+    }
+
+    fn show_past(&mut self, plain: Option<Arc<T>>, time: Timestamp, charts: Option<LongCharts>) {
+        self.plain = plain;
+        self.time = time;
+        self.is_live = false;
+        self.charts = charts;
+        self.tail = None;
+        self.loading = None;
+        self.refresh();
+    }
+
+    fn forget_charts(&mut self) {
+        self.charts = None;
+        self.tail = None;
+        self.loading = None;
+        self.refresh();
+    }
+
+    fn charts_loaded(&mut self, loaded: Result<ChartsByTopic, HistoryError>) {
+        self.loading = None;
+        let tail = self.tail.take();
+        self.charts = match loaded.map(|mut charts| charts.remove(&TypeId::of::<T>())) {
+            Ok(Some(mut charts)) => {
+                if let Some(tail) = tail {
+                    charts.merge(tail);
+                }
+                Some(charts)
+            }
+            // In the present they fill up from here on, or go on. In the past there is only what the
+            // snapshot came with.
+            Ok(None) => self.charts.take().or(tail),
+            Err(error) => {
+                log::debug!("no long charts of {}: {error}", T::NAME);
+                self.charts.take().or(tail)
+            }
+        };
+        self.refresh();
+    }
 }
 
 /// Registry of topics, backed by a single [`Backend`] (local or remote). Clones share the same
@@ -31,11 +139,14 @@ pub struct Hub {
     demands: Rc<HashMap<TypeId, Rc<Demand>>>,
     /// Retains the latest live snapshot for topics that do not yet have a subscribed view, so
     /// backend slots are always drained and future wakes are never suppressed.
-    pending_live: Rc<RefCell<HashMap<TypeId, AnySnapshot>>>,
+    pending_live: Rc<RefCell<HashMap<TypeId, (Timestamp, AnySnapshot)>>>,
     /// Retains the latest shown past moment so views subscribing while already in the past receive
     /// their recorded snapshot immediately.
     last_moment: Rc<RefCell<HashMap<TypeId, Option<AnySnapshot>>>>,
     live: Rc<Cell<bool>>,
+    /// The past moment being shown.
+    moment: Rc<Cell<Option<Timestamp>>>,
+    span: Rc<Cell<ChartSpan>>,
     connection: Entity<ConnectionState>,
 }
 
@@ -44,8 +155,21 @@ impl Global for Hub {}
 /// A [`TypedEntry`] whose snapshot type is not known.
 trait AnyEntry {
     fn as_any(&self) -> &dyn Any;
-    /// Puts a snapshot of this entry's type in the topic.
-    fn show(&self, snapshot: Option<AnySnapshot>, cx: &mut App);
+    fn demand(&self) -> &Demand;
+    fn has_charts(&self) -> bool;
+    /// Puts a snapshot of this entry's type in the topic, as it was measured at `time`.
+    fn show_live(&self, snapshot: Option<AnySnapshot>, time: Timestamp, cx: &mut App);
+    fn show_past(
+        &self,
+        snapshot: Option<AnySnapshot>,
+        time: Timestamp,
+        charts: Option<LongCharts>,
+        cx: &mut App,
+    );
+    /// Loads what charts with samples of a `slot` are made of. They end at `moment`, or now if there
+    /// is none, and then go on with what comes.
+    fn load_charts(&self, slot: Duration, moment: Option<Timestamp>, cx: &mut App);
+    fn forget_charts(&self, cx: &mut App);
 }
 
 struct TypedEntry<T> {
@@ -58,17 +182,74 @@ impl<T: Recordable> AnyEntry for TypedEntry<T> {
         self
     }
 
-    fn show(&self, snapshot: Option<AnySnapshot>, cx: &mut App) {
-        let snapshot = snapshot.and_then(|snapshot| snapshot.downcast::<T>().ok());
-        set_topic(&self.topic, snapshot, cx);
+    fn demand(&self) -> &Demand {
+        &self.demand
+    }
+
+    fn has_charts(&self) -> bool {
+        T::HAS_CHARTS
+    }
+
+    fn show_live(&self, snapshot: Option<AnySnapshot>, time: Timestamp, cx: &mut App) {
+        self.topic.update(cx, |topic, cx| {
+            topic.show_live(downcast(snapshot), time);
+            cx.notify();
+        });
+    }
+
+    fn show_past(
+        &self,
+        snapshot: Option<AnySnapshot>,
+        time: Timestamp,
+        charts: Option<LongCharts>,
+        cx: &mut App,
+    ) {
+        self.topic.update(cx, |topic, cx| {
+            topic.show_past(downcast(snapshot), time, charts);
+            cx.notify();
+        });
+    }
+
+    fn load_charts(&self, slot: Duration, moment: Option<Timestamp>, cx: &mut App) {
+        if !T::HAS_CHARTS {
+            return;
+        }
+        let backend = self.demand.backend.clone();
+        self.topic.update(cx, |topic, cx| {
+            // Until they are loaded, or if they cannot be, those there are still say more.
+            let is_same = |charts: &LongCharts| charts.slot() == slot;
+            let goes_on = moment.is_none() && topic.is_live;
+            if !(goes_on && topic.charts.as_ref().is_some_and(is_same)) {
+                topic.forget_charts();
+            }
+            topic.is_live = moment.is_none();
+            topic.tail = moment.is_none().then(|| LongCharts::new::<T>(slot));
+            let to = moment.unwrap_or_else(Timestamp::now);
+            let load = cx
+                .background_executor()
+                .spawn(async move { backend.charts(&[TypeId::of::<T>()], to, slot) });
+            topic.loading = Some(cx.spawn(async move |this, cx| {
+                let loaded = load.await;
+                // Fails only if nobody needs the topic anymore.
+                let _ = this.update(cx, |topic, cx| {
+                    topic.charts_loaded(loaded);
+                    cx.notify();
+                });
+            }));
+            cx.notify();
+        });
+    }
+
+    fn forget_charts(&self, cx: &mut App) {
+        self.topic.update(cx, |topic, cx| {
+            topic.forget_charts();
+            cx.notify();
+        });
     }
 }
 
-fn set_topic<T: 'static>(topic: &Entity<Topic<T>>, latest: Option<Arc<T>>, cx: &mut App) {
-    topic.update(cx, |topic, cx| {
-        topic.latest = latest;
-        cx.notify();
-    });
+fn downcast<T: Recordable>(snapshot: Option<AnySnapshot>) -> Option<Arc<T>> {
+    snapshot?.downcast::<T>().ok()
 }
 
 /// Tells the [`Backend`] whether a topic is currently wanted: by any live view, or because the hub
@@ -83,6 +264,11 @@ struct Demand {
 }
 
 impl Demand {
+    /// Whether every snapshot of the topic arrives, or would if the hub was live.
+    fn is_followed(&self) -> bool {
+        self.kept.get() || self.viewers.get() > 0
+    }
+
     fn update(&self) {
         let wanted = self.kept.get() || (self.live.get() && self.viewers.get() > 0);
         if self.wanted.replace(wanted) != wanted {
@@ -130,6 +316,8 @@ impl Hub {
             pending_live: Rc::default(),
             last_moment: Rc::default(),
             live: Rc::new(Cell::new(true)),
+            moment: Rc::default(),
+            span: Rc::default(),
             connection,
         }
     }
@@ -156,6 +344,51 @@ impl Hub {
             demand.kept.set(keep);
             demand.update();
         }
+    }
+
+    /// Every entry whose charts follow the present or the moment shown.
+    fn followed_entries(&self) -> Vec<(TypeId, Rc<dyn AnyEntry>)> {
+        let topics = self.topics.borrow();
+        let followed = topics
+            .iter()
+            .filter(|(_, entry)| entry.has_charts() && entry.demand().is_followed());
+        followed.map(|(id, entry)| (*id, entry.clone())).collect()
+    }
+
+    /// How much time the charts in the snapshots show.
+    pub fn set_chart_span(&self, span: ChartSpan, cx: &mut App) {
+        if self.span.replace(span) == span {
+            return;
+        }
+        let entries: Vec<_> = self.topics.borrow().values().cloned().collect();
+        for entry in entries {
+            entry.forget_charts(cx);
+        }
+        self.reload_charts(cx);
+    }
+
+    fn reload_charts(&self, cx: &mut App) {
+        for (_, entry) in self.followed_entries() {
+            self.load_charts(entry.as_ref(), cx);
+        }
+    }
+
+    fn load_charts(&self, entry: &dyn AnyEntry, cx: &mut App) {
+        let Some(slot) = self.span.get().slot() else {
+            return;
+        };
+        let moment = self.moment.get();
+        // On the way to the past, it is not known yet what they end at.
+        if self.live.get() || moment.is_some() {
+            entry.load_charts(slot, moment, cx);
+        }
+    }
+
+    /// The topics that need long charts, and how long each sample of them stands for.
+    pub fn wanted_charts(&self) -> Option<(Vec<TypeId>, Duration)> {
+        let slot = self.span.get().slot()?;
+        let entries = self.followed_entries().into_iter();
+        Some((entries.map(|(id, _)| id).collect(), slot))
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -186,12 +419,19 @@ impl Hub {
     }
 
     pub(crate) fn set_connection(&self, state: ConnectionState, cx: &mut App) {
-        self.connection.update(cx, |current, cx| {
-            if *current != state {
+        let is_back = state == ConnectionState::Connected;
+        let has_changed = self.connection.update(cx, |current, cx| {
+            let has_changed = *current != state;
+            if has_changed {
                 *current = state;
                 cx.notify();
             }
+            has_changed
         });
+        if has_changed && is_back {
+            // With what was recorded meanwhile.
+            self.reload_charts(cx);
+        }
     }
 
     fn apply(&self, id: TypeId, cx: &mut App) {
@@ -204,8 +444,9 @@ impl Hub {
         };
         let entry = self.topics.borrow().get(&id).cloned();
         match entry {
-            Some(entry) => entry.show(Some(latest), cx),
+            Some(entry) => entry.show_live(Some(latest), Timestamp::now(), cx),
             None => {
+                let latest = (Timestamp::now(), latest);
                 self.pending_live.borrow_mut().insert(id, latest);
             }
         }
@@ -219,6 +460,7 @@ impl Hub {
         }
         if live {
             self.last_moment.borrow_mut().clear();
+            self.moment.set(None);
         }
         for demand in self.demands.values() {
             demand.live.set(live);
@@ -228,6 +470,7 @@ impl Hub {
             for id in self.backend.topics() {
                 self.apply(id, cx);
             }
+            self.reload_charts(cx);
         }
     }
 
@@ -247,15 +490,20 @@ impl Hub {
             unseen.map(|(_, entry)| entry.clone()).collect()
         };
         for entry in unseen {
-            entry.show(None, cx);
+            entry.show_live(None, Timestamp::now(), cx);
+            entry.forget_charts(cx);
         }
     }
 
-    /// Shows a past moment in every topic, unless the hub has gone back to live meanwhile.
-    pub fn show(&self, moment: Moment, cx: &mut App) {
+    /// Shows a past moment in every topic, unless the hub has gone back to live meanwhile. `charts`
+    /// are those that were loaded of [`Hub::wanted_charts`].
+    pub fn show(&self, time: Timestamp, moment: Moment, mut charts: ChartsByTopic, cx: &mut App) {
         if self.live.get() {
             return;
         }
+        self.moment.set(Some(time));
+        // The span may have changed since.
+        charts.retain(|_, charts| Some(charts.slot()) == self.span.get().slot());
         {
             let mut last = self.last_moment.borrow_mut();
             for (id, snapshot) in &moment {
@@ -265,15 +513,22 @@ impl Hub {
         for (id, snapshot) in moment {
             let entry = self.topics.borrow().get(&id).cloned();
             if let Some(entry) = entry {
-                entry.show(snapshot, cx);
+                let charts = charts.remove(&id);
+                let has_charts = charts.is_some();
+                let is_known = snapshot.is_some();
+                entry.show_past(snapshot, time, charts, cx);
+                if is_known && !has_charts && entry.demand().is_followed() {
+                    self.load_charts(entry.as_ref(), cx);
+                }
             }
         }
     }
 
     /// Shows that nothing is known, in every topic, unless the hub has gone back to live meanwhile.
-    pub fn show_nothing(&self, cx: &mut App) {
+    pub fn show_nothing(&self, time: Timestamp, cx: &mut App) {
         let topics = self.backend.topics().into_iter();
-        self.show(topics.map(|id| (id, None)).collect(), cx);
+        let nothing = topics.map(|id| (id, None)).collect();
+        self.show(time, nothing, HashMap::new(), cx);
     }
 
     /// Like [`Hub::subscribe`], but returns `None` if the backend does not provide `T`.
@@ -285,12 +540,19 @@ impl Hub {
         if !self.backend.has_topic(id) {
             return None;
         }
+        let is_new = !self.topics.borrow().contains_key(&id);
         let entry = self.entry_or_init::<T>(cx);
-        Some(TopicSubscription {
+        // Until now it missed what came.
+        let is_behind = is_new || !entry.demand.is_followed();
+        let subscription = TopicSubscription {
             topic: entry.topic.clone(),
             _observer: cx.observe(&entry.topic, |_, _, cx| cx.notify()),
             _viewer: Viewer::new(entry.demand.clone()),
-        })
+        };
+        if is_behind {
+            self.load_charts(entry.as_ref(), cx);
+        }
+        Some(subscription)
     }
 
     /// Re-renders the calling view on every new `T`, and keeps its topic wanted, until the returned
@@ -320,21 +582,17 @@ impl Hub {
                 })
                 .expect("topic TypeId matches TypedEntry<T>");
         }
-        let latest = if !self.live.get() {
-            self.last_moment
-                .borrow()
-                .get(&id)
-                .cloned()
-                .flatten()
-                .and_then(|snapshot| snapshot.downcast::<T>().ok())
+        let is_live = self.live.get();
+        let (time, latest) = if is_live {
+            let pending = self.pending_live.borrow_mut().remove(&id);
+            pending.map_or((Timestamp::now(), None), |(time, it)| (time, Some(it)))
         } else {
-            self.pending_live
-                .borrow_mut()
-                .remove(&id)
-                .and_then(|snapshot| snapshot.downcast::<T>().ok())
+            let shown = self.last_moment.borrow().get(&id).cloned();
+            let time = self.moment.get().unwrap_or_else(Timestamp::now);
+            (time, shown.flatten())
         };
         let entry = Rc::new(TypedEntry {
-            topic: cx.new(|_| Topic { latest }),
+            topic: cx.new(|_| Topic::new(downcast::<T>(latest), time, is_live)),
             demand: self.demands[&id].clone(),
         });
         self.topics.borrow_mut().insert(id, entry.clone());
@@ -352,7 +610,23 @@ pub struct TopicSubscription<T: Recordable> {
 impl<T: Recordable> TopicSubscription<T> {
     /// `None` if there is nothing yet or, in the past, nothing recorded at that moment.
     pub fn latest(&self, cx: &App) -> Option<Arc<T>> {
-        self.topic.read(cx).latest.clone()
+        self.topic.read(cx).shown.clone()
+    }
+
+    /// Like [`Self::latest`], but as it was measured, without long charts. The last sample of its
+    /// charts is then the current value, and not an average.
+    pub fn plain(&self, cx: &App) -> Option<Arc<T>> {
+        self.topic.read(cx).plain.clone()
+    }
+
+    /// When the charts of the [latest](Self::latest) snapshot are from.
+    pub fn clock(&self, cx: &App) -> ChartClock {
+        let topic = self.topic.read(cx);
+        ChartClock {
+            latest: topic.time,
+            slot: topic.charts.as_ref().map(LongCharts::slot),
+            is_live: topic.is_live,
+        }
     }
 }
 
@@ -408,7 +682,8 @@ pub mod testing {
 
         /// Shows a snapshot in its own topic. Only while the hub is not live.
         pub fn show_one<T: Recordable>(&self, snapshot: T, cx: &mut App) {
-            self.show(vec![(TypeId::of::<T>(), Some(Arc::new(snapshot)))], cx);
+            let moment: Moment = vec![(TypeId::of::<T>(), Some(Arc::new(snapshot)))];
+            self.show(Timestamp::now(), moment, HashMap::new(), cx);
         }
 
         pub fn subscriber_count<T: Recordable>(&self) -> usize {
@@ -456,7 +731,31 @@ mod tests {
             }
         )*};
     }
-    recordable!(A, B);
+    recordable!(B);
+
+    impl Recordable for A {
+        const NAME: &'static str = "A";
+        const VERSION: u16 = 1;
+        const HAS_CHARTS: bool = true;
+
+        fn encode(&self, out: &mut Encoder) {
+            out.integer(self.0.into());
+        }
+
+        fn decode(_: u16, input: &mut Decoder) -> Option<Self> {
+            input.small_integer().map(Self)
+        }
+
+        fn chart_values(&self) -> Vec<(String, f32)> {
+            vec![("value".into(), self.0 as f32)]
+        }
+
+        /// The sum of all samples, to show which there are.
+        fn with_charts(&self, charts: &LongCharts) -> Option<Self> {
+            let samples = charts.means("value")?;
+            Some(Self(samples.iter().flatten().sum::<f32>() as u32))
+        }
+    }
 
     struct Probe<T: Recordable> {
         subscription: TopicSubscription<T>,
@@ -638,6 +937,8 @@ mod tests {
         wanted: Mutex<bool>,
         /// Without one, there is history.
         history_error: Mutex<Option<HistoryError>>,
+        /// What was recorded an hour before the time asked for. An older agent cannot tell.
+        charted: Mutex<Option<u32>>,
     }
 
     impl Backend for MockRemoteBackend {
@@ -691,6 +992,24 @@ mod tests {
             Err(HistoryError::Unavailable("not part of the test".into()))
         }
 
+        fn charts(
+            &self,
+            topics: &[TypeId],
+            to: Timestamp,
+            slot: Duration,
+        ) -> Result<ChartsByTopic, HistoryError> {
+            assert_eq!(topics, [TypeId::of::<A>()]);
+            let Some(recorded) = *self.charted.lock().unwrap() else {
+                return Err(HistoryError::Unavailable("an older agent".into()));
+            };
+            let mut charts = LongCharts::new::<A>(slot);
+            charts.add(
+                to.before(Duration::from_secs(3600)),
+                A(recorded).chart_values(),
+            );
+            Ok([(topics[0], charts)].into())
+        }
+
         fn can_configure_sources(&self) -> bool {
             false
         }
@@ -724,6 +1043,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn long_charts_start_from_what_was_recorded(cx: &mut TestAppContext) {
+        let (tx, rx) = async_channel::unbounded();
+        let events = EventReceiver::Channel(rx);
+        let backend = Arc::new(MockRemoteBackend {
+            slot: Mutex::new(None),
+            wanted: Mutex::new(false),
+            history_error: Mutex::new(None),
+            charted: Mutex::new(Some(100)),
+        });
+        let hub = cx.update(|cx| {
+            monitor_design::init(cx);
+            AppConfig::init(AppConfig::default(), cx);
+            let hub = Hub::new(backend.clone(), cx);
+            cx.set_global(hub.clone());
+            TimeMachine::init(cx);
+            hub
+        });
+        let (probe, cx) = cx.add_window_view(|_, cx| Probe::<A>::new(cx));
+        let collect = |value, cx: &mut gpui::VisualTestContext| {
+            *backend.slot.lock().unwrap() = Some(Arc::new(A(value)));
+            tx.send_blocking(BackendEvent::Updated(TypeId::of::<A>()))
+                .unwrap();
+            cx.update(|_, cx| hub.deliver_next(&events, cx));
+            cx.run_until_parked();
+        };
+        // What the charts have, and what it is now.
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            probe.read_with(cx, |probe, cx| {
+                let latest = probe.subscription.latest(cx).map(|it| it.0);
+                (latest, probe.subscription.plain(cx).map(|it| it.0))
+            })
+        };
+        collect(5, cx);
+        assert_eq!(shown(cx), (Some(5), Some(5)));
+
+        cx.update(|_, cx| hub.set_chart_span(ChartSpan::Day, cx));
+        collect(5, cx);
+        assert_eq!(shown(cx), (Some(105), Some(5)));
+        let clock = probe.read_with(cx, |probe, cx| probe.subscription.clock(cx));
+        assert_eq!((clock.slot, clock.is_live), (ChartSpan::Day.slot(), true));
+
+        // The past has its own, without anything live.
+        let machine = cx.update(|_, cx| TimeMachine::global(cx));
+        let moment = Timestamp(1_000_000_000_000);
+        machine.update(cx, |machine, cx| machine.go_to(moment, cx));
+        assert_eq!(shown(cx), (Some(100), Some(7)));
+        let clock = probe.read_with(cx, |probe, cx| probe.subscription.clock(cx));
+        assert_eq!((clock.latest, clock.is_live), (moment, false));
+        machine.update(cx, |machine, cx| machine.go_live(cx));
+        collect(5, cx);
+        assert_eq!(shown(cx), (Some(105), Some(5)));
+
+        // An older agent has none to give. They fill up while the app is open.
+        *backend.charted.lock().unwrap() = None;
+        cx.update(|_, cx| hub.set_chart_span(ChartSpan::SixHours, cx));
+        cx.run_until_parked();
+        collect(8, cx);
+        assert_eq!(shown(cx).1, Some(8));
+        assert!(shown(cx).0.unwrap() < 100);
+
+        cx.update(|_, cx| hub.set_chart_span(ChartSpan::Minute, cx));
+        assert_eq!(shown(cx), (Some(8), Some(8)));
+    }
+
+    #[gpui::test]
     fn a_mock_backend_drives_connection_state_and_snapshots(cx: &mut TestAppContext) {
         let (tx, rx) = async_channel::unbounded();
         let events = EventReceiver::Channel(rx);
@@ -731,6 +1116,7 @@ mod tests {
             slot: Mutex::new(None),
             wanted: Mutex::new(false),
             history_error: Mutex::new(Some(HistoryError::Disconnected("ssh closed".into()))),
+            charted: Mutex::new(None),
         });
         let hub = cx.update(|cx| {
             monitor_design::init(cx);

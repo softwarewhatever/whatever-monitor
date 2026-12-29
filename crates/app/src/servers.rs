@@ -293,6 +293,11 @@ impl ServerManager {
                 has_changed = true;
             }
         }
+        let span = cx.global::<AppConfig>().chart_span;
+        self.local_hub.set_chart_span(span, cx);
+        for remote in self.remotes.values() {
+            remote.hub.set_chart_span(span, cx);
+        }
         self.local_hub.keep_running(servers.keep_connected);
         for remote in self.remotes.values() {
             remote.hub.keep_running(servers.keep_connected);

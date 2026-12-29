@@ -1,8 +1,8 @@
 use std::{cmp::Ordering, collections::BTreeSet};
 
 use gpui::{App, Global};
-use monitor_core::{DiskMetric, GpuMetric, MemoryMetric, NetworkMetric, TrafficSpan};
-use monitor_design::Appearance;
+use monitor_core::{ChartSpan, DiskMetric, GpuMetric, MemoryMetric, NetworkMetric, TrafficSpan};
+use monitor_design::{Appearance, ChartStyle};
 use serde::{Deserialize, Serialize};
 
 use crate::{board::Board, layout::Layout, selection::Selection};
@@ -18,6 +18,9 @@ pub struct AppConfig {
     pub appearance: Appearance,
     /// Measured values glide to each new sample instead of jumping.
     pub smooth_slides: bool,
+    /// How much time the charts of all pages show. What the time bar shows is in
+    /// [`HistoryConfig::span`].
+    pub chart_span: ChartSpan,
     /// Shows this app's own frame rate, frame times and resource use.
     pub show_fps: bool,
     /// The sidebar shows a small chart for each page that has one, if there is room. Otherwise, it
@@ -274,8 +277,13 @@ pub struct CpuConfig {
     pub tab: CpuTab,
     pub chart: ChartConfig,
     pub mode: CpuChartMode,
+    /// How all cores in one chart are drawn.
+    pub core_style: ChartStyle,
     /// Shows a chart of its temperature.
     pub temperature: bool,
+    pub temperature_style: ChartStyle,
+    /// Shows the temperature in the main chart, with an axis of its own.
+    pub mixed: bool,
     /// Shows a bar for each core.
     pub core_bars: bool,
     /// Says which cores are in deep sleep, in place of their clock.
@@ -357,6 +365,9 @@ pub struct GpuConfig {
     pub metrics: Selection<GpuMetric>,
     /// Shows a chart of its temperature, if it has a sensor.
     pub temperature: bool,
+    pub temperature_style: ChartStyle,
+    /// Shows the temperature in the main chart, with an axis of its own.
+    pub mixed: bool,
     /// Shows a bar for each part of the card, such as 3D and video.
     pub engines: bool,
     /// Shows its connection and what it is.
@@ -381,6 +392,7 @@ pub struct DisksConfig {
     pub metrics: Selection<DiskMetric>,
     /// Shows a chart of its temperature, if it is a solid-state disk.
     pub temperature: bool,
+    pub temperature_style: ChartStyle,
     /// Shows how full each volume is.
     pub volumes: bool,
     /// Shows how many requests it gets and how long they take.
@@ -401,6 +413,7 @@ pub struct NetworkConfig {
     pub history: bool,
     /// How the past is divided.
     pub span: TrafficSpan,
+    pub history_style: ChartStyle,
     /// Shows its speed, addresses and totals.
     pub details: bool,
     /// Also offers the adapters that only connect programs of this computer, such as those of
@@ -597,6 +610,8 @@ pub struct SourcesConfig {
     /// Which source is focused, by its file ID (`<id>.toml`). `None` picks the first source.
     pub selected: Option<String>,
     pub chart: ChartConfig,
+    /// How what is only up or down is drawn.
+    pub status_style: ChartStyle,
     /// Shows inline sparklines in the list of all metrics.
     pub sparklines: bool,
 }
@@ -616,6 +631,8 @@ pub struct ChartConfig {
     pub grid: bool,
     /// Marks each real sample with a dot.
     pub dots: bool,
+    /// How the main one is drawn.
+    pub style: ChartStyle,
 }
 
 impl Default for ChartConfig {
@@ -624,6 +641,7 @@ impl Default for ChartConfig {
             shown: true,
             grid: true,
             dots: true,
+            style: ChartStyle::Automatic,
         }
     }
 }
@@ -644,6 +662,7 @@ impl Default for AppConfig {
         Self {
             appearance: Appearance::default(),
             smooth_slides: true,
+            chart_span: ChartSpan::Minute,
             show_fps: false,
             expanded_sidebar: true,
             servers: ServersConfig::default(),
@@ -668,7 +687,10 @@ impl Default for AppConfig {
                 tab: CpuTab::Overview,
                 chart: ChartConfig::default(),
                 mode: CpuChartMode::Overall,
+                core_style: ChartStyle::Automatic,
                 temperature: true,
+                temperature_style: ChartStyle::Automatic,
+                mixed: false,
                 core_bars: true,
                 sleep: true,
             },
@@ -690,6 +712,8 @@ impl Default for AppConfig {
                 chart: ChartConfig::default(),
                 metrics: Selection::only(GpuMetric::Usage),
                 temperature: true,
+                temperature_style: ChartStyle::Automatic,
+                mixed: false,
                 engines: true,
                 details: true,
             },
@@ -698,6 +722,7 @@ impl Default for AppConfig {
                 chart: ChartConfig::default(),
                 metrics: Selection::only(DiskMetric::Busy),
                 temperature: true,
+                temperature_style: ChartStyle::Automatic,
                 volumes: true,
                 details: true,
                 health: true,
@@ -708,6 +733,7 @@ impl Default for AppConfig {
                 metrics: Selection::all(),
                 history: true,
                 span: TrafficSpan::Days,
+                history_style: ChartStyle::Bars,
                 details: true,
                 virtual_adapters: false,
             },
@@ -737,6 +763,7 @@ impl Default for AppConfig {
                 tab: SourcesTab::Dashboard,
                 selected: None,
                 chart: ChartConfig::default(),
+                status_style: ChartStyle::Automatic,
                 sparklines: true,
             },
             failures: FailuresConfig { sources: true },

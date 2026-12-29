@@ -4,7 +4,8 @@ use gpui::{
 };
 use monitor_core::{Lines, MemoryBreakdown, MemoryMetric, MemorySnapshot, MemoryTimings};
 use monitor_design::{
-    EmblemState, MetricBar, Segment, SegmentedButtons, StackedBar, Theme, TypeScaleExt, type_scale,
+    ChartStyle, EmblemState, MetricBar, Segment, SegmentedButtons, StackedBar, Theme, TypeScaleExt,
+    type_scale,
 };
 
 use super::{
@@ -389,6 +390,10 @@ impl PageChart for MemoryChart {
 
     fn selection(app: &mut AppConfig) -> &mut Selection<MemoryMetric> {
         &mut app.memory.metrics
+    }
+
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.memory.chart.style
     }
 
     fn lines<'a>(

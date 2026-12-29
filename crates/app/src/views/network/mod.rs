@@ -5,10 +5,10 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use monitor_core::{Lines, NetworkAdapter, NetworkMetric, NetworkRates, NetworkSnapshot};
-use monitor_design::{Chip, EmblemState};
+use monitor_design::{ChartStyle, Chip, EmblemState};
 
 use super::{
-    chart::{Axes, MetricChart, PageChart, Plotted, ValueAxis},
+    chart::{MetricChart, PageChart, Plotted, ValueAxis},
     page::{Heading, adaptive, detail_tiles, reading, toggle, toggles},
 };
 use crate::{
@@ -280,6 +280,10 @@ impl PageChart for NetworkChart {
         &mut app.network.metrics
     }
 
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.network.chart.style
+    }
+
     fn lines<'a>(
         network: &'a NetworkSnapshot,
         app: &AppConfig,
@@ -288,13 +292,10 @@ impl PageChart for NetworkChart {
         Some((&adapter.chart.lines, network.history_end))
     }
 
-    fn axes(network: &NetworkSnapshot, app: &AppConfig) -> Axes {
+    fn values(network: &NetworkSnapshot, app: &AppConfig) -> ValueAxis {
         let adapter = chosen(network, &app.network);
         let top = adapter.map_or(0, |adapter| adapter.chart.top);
-        Axes {
-            values: ValueAxis::Speed { top },
-            ..Axes::PERCENT
-        }
+        ValueAxis::Speed { top }
     }
 
     fn reading(network: &NetworkSnapshot, app: &AppConfig, metric: NetworkMetric) -> SharedString {

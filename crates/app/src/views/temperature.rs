@@ -6,27 +6,35 @@ use gpui::{
     prelude::*,
 };
 use monitor_core::Temperatures;
-use monitor_design::{Series, Theme};
+use monitor_design::{ChartClass, ChartStyle, ClickMenu, Series, Theme};
 
 use super::{
-    chart::{Axes, Legend, MIN_CHART_HEIGHT, history_chart},
+    chart::{Axes, Legend, MIN_CHART_HEIGHT, TEMPERATURE, ValueAxis, history_chart},
     page::adaptive,
 };
 use crate::{
     config::{AppConfig, ChartConfig},
     format,
+    hub::ChartClock,
 };
 
 /// The part of the machine that a [`TemperatureChart`] is about, with its subscriptions.
 pub trait TemperatureSource: Sized + 'static {
     /// Unique, also for tests.
     const NAME: &'static str;
-    const AXES: Axes = Axes::CELSIUS;
+    /// From one sample to the next, as it is measured.
+    const SECONDS: usize = 1;
 
     fn new(cx: &mut Context<TemperatureChart<Self>>) -> Self;
 
     /// Of the page it is on.
     fn config(app: &AppConfig) -> ChartConfig;
+
+    /// Its own, unlike the rest of the config.
+    fn style(app: &mut AppConfig) -> &mut ChartStyle;
+
+    /// Of the snapshot that the temperatures are from.
+    fn clock(&self, cx: &App) -> ChartClock;
 
     /// The recent temperatures and the current one. `None` if there is nothing to show them of.
     fn temperatures(&self, cx: &App) -> Option<(Temperatures, Option<f32>)>;
@@ -60,16 +68,26 @@ impl<S: TemperatureSource> TemperatureChart<S> {
 
     fn content(&mut self, size: Size<Pixels>, cx: &mut Context<Self>) -> impl IntoElement + use<S> {
         let config = S::config(cx.global::<AppConfig>());
+        let style = ChartClass::Values.resolve(config.style);
         let color = Theme::of(cx).primary;
         let (series, current) = match self.source.temperatures(cx) {
-            Some((Temperatures { samples, end }, current)) => {
-                (Some((vec![Series::area(samples, color)], end)), current)
-            }
+            Some((Temperatures { samples, end }, current)) => (
+                {
+                    let series = Series::area(samples, color)
+                        .named(TEMPERATURE, |value| ValueAxis::CELSIUS.reading(value));
+                    Some((vec![series], end))
+                },
+                current,
+            ),
             None => (None, None),
         };
-        let legend = vec![("Temperature".into(), format::celsius(current), color)];
+        let legend = vec![(TEMPERATURE.into(), format::celsius(current), color)];
         let legend = Legend::render(legend, size.width, cx);
-        history_chart(series, Some(legend), config, S::AXES, cx).debug_selector(|| S::NAME.into())
+        let axes = Axes::new(ValueAxis::CELSIUS, S::SECONDS, self.source.clock(cx));
+        let chart = history_chart(series, Some(legend), config, axes, style, cx);
+        ClickMenu::new(S::NAME, chart, []).styles(ChartClass::Values, style, |style, cx| {
+            AppConfig::update(cx, |app| *S::style(app) = style);
+        })
     }
 }
 
@@ -86,7 +104,7 @@ mod tests {
     use std::time::Duration;
 
     use gpui::{TestAppContext, VisualTestContext, px, size};
-    use monitor_core::{History, SsdSnapshot, Timestamp};
+    use monitor_core::{SsdSnapshot, Timestamp};
 
     use super::*;
     use crate::{
@@ -197,10 +215,9 @@ mod tests {
 
     #[test]
     fn the_ages_of_the_disk_chart_match_its_samples() {
-        let axes = disks::DiskTemperature::AXES;
-        let minute = Duration::from_secs(60);
-        assert_eq!(SsdSnapshot::EVERY * axes.every as u32, minute);
-        assert_eq!((axes.age)(axes.every * 4 * axes.seconds), "4 min");
-        assert!(axes.every * 4 < History::<()>::LEN);
+        let seconds = disks::DiskTemperature::SECONDS;
+        assert_eq!(SsdSnapshot::EVERY, Duration::from_secs(seconds as u64));
+        let axes = Axes::new(ValueAxis::CELSIUS, seconds, ChartClock::default());
+        assert_eq!(axes.every() * axes.seconds, 60, "a line for each minute");
     }
 }

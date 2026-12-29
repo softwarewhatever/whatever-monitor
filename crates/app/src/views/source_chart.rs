@@ -1,11 +1,11 @@
 //! How the metrics of a source are charted, wherever that is: on the page of the sources, on the board
 //! or in the sidebar.
 
-use std::{cmp::Reverse, sync::Arc};
+use std::cmp::Reverse;
 
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Hsla, IntoElement, Pixels, Render, SharedString,
-    Size, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, ElementId, IntoElement, Pixels, Render, SharedString, Size,
+    Subscription, Window, div, prelude::*, px,
 };
 use monitor_core::{
     ExternalSourcesSnapshot, MetricKind, Recordable, SOURCE_HISTORY_LEN, SourceHealth,
@@ -13,19 +13,21 @@ use monitor_core::{
     synthesize_auto_widgets,
 };
 use monitor_design::{
-    Series, Sparkline, TabularNumbers, Theme, Track, TypeScaleExt, corner, series_color, type_scale,
+    ChartClass, ClickMenu, Series, Sparkline, TabularNumbers, Theme, Track, TypeScaleExt, corner,
+    series_color, type_scale,
 };
 
 use super::{
     amount,
     chart::{Axes, Legend, Measured, PADDING, ValueAxis, overlaid_chart},
     page::adaptive,
+    plot::{Line, Unit, peak, plot, relative_to, tops},
     sidebar::Summary,
 };
 use crate::{
     config::{AppConfig, ChartConfig, SourcesConfig},
     format,
-    hub::{Hub, TopicSubscription},
+    hub::{ChartClock, Hub, TopicSubscription},
     time_machine::TimeMachine,
 };
 
@@ -34,7 +36,13 @@ const MAX_LINES: usize = 8;
 
 /// The history of a metric, as it was measured: not from 0 to 100, unlike those of the machine.
 /// `hub` is that of its machine.
-pub fn measured(source: &SourceReading, metric: &SourceMetric, hub: &Hub, cx: &App) -> Measured {
+pub fn measured(
+    source: &SourceReading,
+    metric: &SourceMetric,
+    hub: &Hub,
+    clock: ChartClock,
+    cx: &App,
+) -> Measured {
     let in_past = TimeMachine::global(cx).read(cx).moment().is_some();
     // Recordings are as far apart as they are made, whatever the interval, and the history of a remote
     // machine is made up of what it sent.
@@ -47,7 +55,8 @@ pub fn measured(source: &SourceReading, metric: &SourceMetric, hub: &Hub, cx: &A
         track: format!("{} {}", source.id, metric.series_key()).into(),
         samples: metric.history.clone(),
         end: metric.history_end,
-        seconds: seconds.max(1),
+        seconds: clock.seconds(seconds.max(1)),
+        clock,
     }
 }
 
@@ -106,67 +115,6 @@ pub fn names(lines: &[Named]) -> Vec<String> {
         .collect()
 }
 
-fn peak(samples: &[Option<f32>]) -> f64 {
-    let known = samples.iter().flatten().filter(|sample| sample.is_finite());
-    known.fold(0., |peak, sample| peak.max(f64::from(*sample)))
-}
-
-/// From 0 to 100, which is `top`.
-fn relative_to(top: f64, samples: &[Option<f32>]) -> Arc<[Option<f32>]> {
-    let relative = |sample: &f32| (f64::from(*sample) / top * 100.).clamp(0., 100.) as f32;
-    let samples = samples.iter();
-    samples.map(|it| it.as_ref().map(relative)).collect()
-}
-
-/// How far up each line goes in the chart they share, and what its axis says.
-///
-/// Lines of one metric are always on one scale, to be compared. `is_mixed` says that they are not. They
-/// may then have nothing in common, so if one would be too flat to see, each is relative to its own
-/// peak.
-fn tops(peaks: &[f64], is_mixed: bool, unit: Option<SharedString>) -> (Vec<f64>, ValueAxis) {
-    let known = || peaks.iter().copied().filter(|peak| *peak > 0.);
-    let highest = known().fold(0., f64::max);
-    let lowest = known().fold(f64::INFINITY, f64::min);
-    if is_mixed && highest > lowest * 10. {
-        let own = peaks
-            .iter()
-            .map(|it| amount::nice_top(*it, unit.as_deref()));
-        return (own.collect(), ValueAxis::Unit("%"));
-    }
-    let top = amount::nice_top(highest, unit.as_deref());
-    (vec![top; peaks.len()], ValueAxis::Amount { top, unit })
-}
-
-/// What `overlaid_chart` needs to show lines that are not from 0 to 100. See [`tops`].
-pub fn plot(
-    lines: Vec<(Measured, Hsla)>,
-    is_mixed: bool,
-    unit: Option<SharedString>,
-) -> (Vec<Track>, Axes) {
-    let seconds = lines.iter().map(|(line, _)| line.seconds).max();
-    let seconds = seconds.unwrap_or(1);
-    let peaks: Vec<_> = lines.iter().map(|(it, _)| peak(&it.samples)).collect();
-    let (tops, values) = tops(&peaks, is_mixed, unit);
-    let is_alone = lines.len() == 1;
-    let tracks = lines.into_iter().zip(tops).map(|((line, color), top)| {
-        let line = line.every(seconds);
-        let samples = relative_to(top, &line.samples);
-        let series = if is_alone {
-            Series::area(samples, color)
-        } else {
-            Series::line(samples, color)
-        };
-        Track::new(line.track, [series], line.end)
-    });
-    let axes = Axes {
-        values,
-        every: amount::samples_between_ages(seconds),
-        seconds,
-        age: amount::age,
-    };
-    (tracks.collect(), axes)
-}
-
 /// The metrics that a widget is about.
 pub fn matching<'a>(reading: &'a SourceReading, widget: &SourceWidget) -> Vec<&'a SourceMetric> {
     let is_chosen = |metric: &&SourceMetric| {
@@ -186,7 +134,15 @@ pub fn sparkline(
 ) -> Sparkline {
     let top = amount::nice_top(peak(&metric.history), unit);
     let samples = relative_to(top, &metric.history);
-    let series = Series::small_area(samples, Theme::of(cx).primary);
+    let axis = ValueAxis::Amount {
+        top,
+        unit: unit.map(|unit| unit.to_owned().into()),
+        rate: metric.kind == MetricKind::Counter,
+    };
+    let series = Series::small_area(samples, Theme::of(cx).primary).named(
+        humanize_metric_name(split_metric_unit(&metric.name).0),
+        move |value| axis.reading(value),
+    );
     let track = Track::new("line", [series], metric.history_end);
     Sparkline::new(id, [track], SOURCE_HISTORY_LEN)
 }
@@ -224,6 +180,7 @@ pub fn summary(snapshot: &ExternalSourcesSnapshot, app: &AppConfig) -> Summary {
     let found = sources.clone().find(is_chosen).or_else(|| sources.next());
     let Some(source) = found else {
         return Summary {
+            style: app.sources.chart.style,
             lines: Vec::new(),
             end: 0,
             reading: format::or_dash(None),
@@ -235,9 +192,10 @@ pub fn summary(snapshot: &ExternalSourcesSnapshot, app: &AppConfig) -> Summary {
     let unit = first.and_then(|widget| widget.unit.as_deref());
     let metrics: Vec<_> = lines(&metrics).into_iter().map(|(it, _)| it).collect();
     let peaks: Vec<_> = metrics.iter().map(|it| peak(&it.history)).collect();
-    let (tops, _) = tops(&peaks, false, None);
+    let (tops, _) = tops(&peaks, false, None, false);
     let series = metrics.iter().zip(tops).enumerate();
     Summary {
+        style: app.sources.chart.style,
         lines: series
             .map(|(slot, (metric, top))| (relative_to(top, &metric.history), slot))
             .collect(),
@@ -327,11 +285,16 @@ impl SourceCard {
         };
         let metrics = matching(source, &self.widget);
         let config = &cx.global::<AppConfig>().sources;
-        match self.widget.kind {
-            WidgetKind::Stat => self.stat(&metrics, config, cx),
+        let card = match self.widget.kind {
+            WidgetKind::Stat => self.stat(source, &metrics, config, cx),
             _ => self.chart(source, &metrics, config.chart, size.width, cx),
-        }
-        .into_any_element()
+        };
+        let id = format!("source-chart-{}", self.index);
+        ClickMenu::new(id, card, [])
+            .styles(ChartClass::Values, config.chart.style, |style, cx| {
+                AppConfig::update(cx, |app| app.sources.chart.style = style);
+            })
+            .into_any_element()
     }
 
     fn title(&self) -> Div {
@@ -395,24 +358,49 @@ impl SourceCard {
             }))
             .child(values.mt(Legend::GAP));
         let hub = cx.global::<Hub>();
+        let clock = self.snapshot.clock(cx);
         let lines = lines.iter().enumerate();
-        let lines = lines
-            .filter(|(_, (metric, _))| metric.has_history())
-            .map(|(slot, (metric, _))| (measured(source, metric, hub, cx), color(slot)));
-        let unit = self.widget.unit.clone().map(SharedString::from);
-        let (tracks, axes) = plot(lines.collect(), is_mixed(metrics), unit);
-        overlaid_chart(tracks, Some(heading), config, axes, cx)
+        let lines =
+            lines
+                .filter(|(_, (metric, _))| metric.has_history())
+                .map(|(slot, (metric, name))| {
+                    let measured = measured(source, metric, hub, clock, cx);
+                    let unit = self.widget.unit.clone().map(SharedString::from);
+                    let rate = metric.kind == MetricKind::Counter;
+                    Line {
+                        measured,
+                        name: name.clone().into(),
+                        color: color(slot),
+                        unit: Unit::Amount { unit, rate },
+                        metric: metric.name.clone().into(),
+                    }
+                });
+        let (tracks, axes) = plot(lines.collect());
+        let style = ChartClass::Values.resolve(config.style);
+        overlaid_chart(tracks, Some(heading), config, axes, style, cx)
             .debug_selector(|| format!("widget-chart-{}", self.index))
     }
 
     /// The latest value of one metric, over its history.
-    fn stat(&self, metrics: &[&SourceMetric], config: &SourcesConfig, cx: &App) -> Div {
+    fn stat(
+        &self,
+        source: &SourceReading,
+        metrics: &[&SourceMetric],
+        config: &SourcesConfig,
+        cx: &App,
+    ) -> Div {
         let scheme = Theme::of(cx);
         let unit = self.widget.unit.as_deref();
         let metric = metrics.first();
         let value = metric.map(|metric| amount::of_metric(metric, unit).into());
-        let history =
-            metric.map(|metric| sparkline("history", metric, unit, cx).dots(config.chart.dots));
+        let history = metric.map(|metric| {
+            let clock = self.snapshot.clock(cx);
+            let seconds = measured(source, metric, cx.global::<Hub>(), clock, cx).seconds;
+            sparkline("history", metric, unit, cx)
+                .style(ChartClass::Values.resolve(config.chart.style))
+                .dots(config.chart.dots)
+                .readout(Axes::new(ValueAxis::PERCENT, seconds, clock).time_label())
+        });
         div()
             .debug_selector(|| format!("widget-stat-{}", self.index))
             .size_full()
@@ -499,16 +487,6 @@ mod tests {
         assert_eq!((none.lines.len(), none.reading), (0, format::or_dash(None)));
     }
 
-    fn line(peak: f32, seconds: usize) -> (Measured, Hsla) {
-        let line = Measured {
-            track: "line".into(),
-            samples: [Some(peak / 2.), None, Some(peak)].into(),
-            end: 3,
-            seconds,
-        };
-        (line, Hsla::default())
-    }
-
     #[test]
     fn a_legend_has_only_what_tells_lines_apart() {
         let labels = |stat: &str| {
@@ -533,22 +511,5 @@ mod tests {
         assert_eq!(names(&[queue, elsewhere]), ["API", "Shop"]);
         assert_eq!(names(&[queue]), ["Queue Length"]);
         assert_eq!(latency.full(), "HTTP Latency · API · P50");
-    }
-
-    #[test]
-    fn lines_share_a_scale_unless_one_would_be_flat() {
-        let axis = |lines, is_mixed| plot(lines, is_mixed, Some("ms".into())).1.values;
-        let far_apart = || vec![line(3., 5), line(900., 5)];
-        assert!(matches!(
-            axis(far_apart(), false),
-            ValueAxis::Amount { top: 1000., .. }
-        ));
-        assert!(matches!(axis(far_apart(), true), ValueAxis::Unit("%")));
-        assert!(matches!(
-            axis(vec![line(3., 5), line(9., 5)], true),
-            ValueAxis::Amount { top: 10., .. }
-        ));
-        let (_, axes) = plot(vec![line(1., 5), line(1., 30)], false, None);
-        assert_eq!(axes.seconds, 30, "that of the slowest one");
     }
 }

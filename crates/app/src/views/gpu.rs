@@ -5,7 +5,7 @@ use gpui::{
 use monitor_core::{
     Gpu, GpuEngines, GpuMetric, GpuReadings, GpuSnapshot, Lines, Temperatures, VideoUsage,
 };
-use monitor_design::{Chip, EmblemState, MetricBar};
+use monitor_design::{ChartStyle, Chip, EmblemState, MetricBar};
 
 use super::{
     chart::{MetricChart, PageChart, Plotted},
@@ -16,7 +16,7 @@ use super::{
 use crate::{
     config::{AppConfig, ChartConfig, GpuConfig, GpuTab},
     format,
-    hub::{Hub, TopicSubscription},
+    hub::{ChartClock, Hub, TopicSubscription},
     layout::Page,
     selection::Selection,
 };
@@ -90,6 +90,8 @@ impl GpuPage {
                     || gpu.readings.temperature_celsius.is_some()
                     || gpu.temperatures.is_known()
             });
+        let is_mixed = config.chart.shown && config.mixed;
+        let has_own_chart = config.temperature && !is_mixed;
         let bars_height = gpu.map_or(px(0.), |gpu| {
             GpuBars::height(&gpu.readings, config, size.width)
         });
@@ -135,7 +137,7 @@ impl GpuPage {
                             .cached(style().flex_1().min_h(chart_height)),
                     )
                 })
-                .when(config.temperature && has_temperature, |page| {
+                .when(has_own_chart && has_temperature, |page| {
                     page.child(TemperatureChart::element(
                         &self.temperature,
                         !config.chart.shown,
@@ -204,6 +206,10 @@ impl GpuPage {
                     app.gpu.temperature = on;
                 })
             }))
+            .chain(
+                (chart.shown && temperature)
+                    .then(|| toggle("In one chart", config.mixed, |app, on| app.gpu.mixed = on)),
+            )
             .chain([
                 toggle("Engines", config.engines, |app, on| app.gpu.engines = on),
                 toggle("Details", config.details, |app, on| app.gpu.details = on),
@@ -317,6 +323,28 @@ impl PageChart for GpuChart {
         &mut app.gpu.metrics
     }
 
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.gpu.chart.style
+    }
+
+    fn temperature(gpus: &GpuSnapshot, app: &AppConfig) -> Option<(Temperatures, Option<f32>)> {
+        let (_, gpu) = chosen(gpus, app.gpu)?;
+        let current = gpu.readings.temperature_celsius;
+        let is_known = current.is_some() || gpu.temperatures.is_known();
+        is_known.then(|| (gpu.temperatures.clone(), current))
+    }
+
+    fn is_mixed(app: &AppConfig) -> bool {
+        app.gpu.temperature && app.gpu.mixed
+    }
+
+    fn set_mixed(app: &mut AppConfig, on: bool) {
+        app.gpu.mixed = on;
+        if on {
+            app.gpu.temperature = true;
+        }
+    }
+
     fn lines<'a>(gpus: &'a GpuSnapshot, app: &AppConfig) -> Option<(&'a Lines<GpuMetric>, u64)> {
         let (_, gpu) = chosen(gpus, app.gpu)?;
         Some((&gpu.history, gpus.history_end))
@@ -334,7 +362,18 @@ impl TemperatureSource for GpuTemperature {
     }
 
     fn config(app: &AppConfig) -> ChartConfig {
-        app.gpu.chart
+        ChartConfig {
+            style: app.gpu.temperature_style,
+            ..app.gpu.chart
+        }
+    }
+
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.gpu.temperature_style
+    }
+
+    fn clock(&self, cx: &App) -> ChartClock {
+        self.0.clock(cx)
     }
 
     fn temperatures(&self, cx: &App) -> Option<(Temperatures, Option<f32>)> {

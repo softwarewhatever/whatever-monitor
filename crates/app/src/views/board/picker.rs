@@ -6,8 +6,8 @@ use gpui::{
 };
 use monitor_core::{Metric, MetricKind};
 use monitor_design::{
-    Chip, Icon, IconButton, LAPTOP_ICON, Popover, TextField, TextFieldEvent, Theme, TypeScaleExt,
-    context_menu, corner, font_family, series_color, type_scale,
+    ChartClass, Chip, Icon, IconButton, LAPTOP_ICON, Popover, TextField, TextFieldEvent, Theme,
+    TypeScaleExt, context_menu, corner, font_family, series_color, style_choice, type_scale,
 };
 
 use super::sources::{Machine, Sources, machine_name, name, title};
@@ -81,7 +81,7 @@ impl Kind {
     fn of(reading: &Reading) -> Self {
         match reading.scale() {
             Scale::Percent => Self::Usage,
-            Scale::Celsius | Scale::DiskCelsius => Self::Temperature,
+            Scale::Celsius => Self::Temperature,
             Scale::Status => Self::Status,
             Scale::Amount { .. } => Self::Metric,
         }
@@ -397,10 +397,6 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
         });
         sections.push(section(model(name), readings.collect()));
     }
-    sections.push(explained(
-        "In °C, so it takes the place of percentages",
-        section("Temperature".into(), temperatures),
-    ));
     if let Some(ssds) = machine.ssds(cx) {
         let measured = ssds.ssds.iter().filter(|ssd| ssd.temperatures.is_known());
         let readings = measured.map(|ssd| {
@@ -408,11 +404,9 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
             let label = model(&disk);
             (Reading::DiskTemperature { disk }, label)
         });
-        sections.push(explained(
-            "Over minutes, so it is in a chart without the others",
-            section("Temperature of disks".into(), readings.collect()),
-        ));
+        temperatures.extend(readings);
     }
+    sections.push(section("Temperature".into(), temperatures));
 
     let external = machine.external(cx);
     for source in external.iter().flat_map(|it| &it.sources) {
@@ -436,10 +430,7 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
             "Up or down, so it has a chart of its own",
             section(format!("{} · Status", source.name).into(), statuses),
         ));
-        sections.push(explained(
-            "Only what has the same unit can share a chart",
-            section(source.name.clone().into(), amounts),
-        ));
+        sections.push(section(source.name.clone().into(), amounts));
     }
 
     // Last, since there may be dozens.
@@ -463,7 +454,7 @@ fn known<M: Metric>(is_known: impl Fn(M) -> bool) -> impl Iterator<Item = M> {
 
 /// What a line looks like in its block.
 fn line_color(block: &Block, line: &Line, cx: &App) -> Hsla {
-    if block.lines().len() == 1 || block.scale() == Some(Scale::Status) {
+    if block.lines().len() == 1 || block.is_status() {
         Theme::of(cx).primary
     } else {
         series_color(line.color, cx)
@@ -509,7 +500,7 @@ fn selector(prefix: &str, line: &Line, sources: &Sources, cx: &App) -> String {
 fn full_name(line: &Line, sources: &Sources, cx: &App) -> String {
     let name = sources.name(line, cx);
     match line.reading.scale() {
-        Scale::Celsius | Scale::DiskCelsius => format!("{name} temperature"),
+        Scale::Celsius => format!("{name} temperature"),
         _ => name.to_string(),
     }
 }
@@ -586,6 +577,14 @@ impl ReadingPicker {
         } else {
             "Combine as many as you want".into()
         };
+        let id = block.id();
+        let class = match block.is_status() {
+            true => ChartClass::Status,
+            false => ChartClass::Values,
+        };
+        let style = style_choice(class, block.style(), cx, move |style, cx| {
+            AppConfig::update(cx, |app| app.board.set_style(id, style));
+        });
         let kinds = Kind::ALL.map(|kind| {
             let is_on = open.filter.kind == Some(kind);
             let label = kind.label();
@@ -610,7 +609,9 @@ impl ReadingPicker {
                             .text_color(Theme::of(cx).on_surface)
                             .child("What this block shows"),
                     )
-                    .child(quiet(hint, cx)),
+                    .child(quiet(hint, cx))
+                    // Always here, so that nothing moves with the first thing chosen.
+                    .child(style.pt_1()),
             )
             .child(self.search.clone())
             .child(div().flex().flex_wrap().gap_2().children(kinds))

@@ -246,6 +246,11 @@ pub fn clock(time: Timestamp) -> SharedString {
     }
 }
 
+/// "14:32", or "14:32:10" if the seconds matter.
+pub fn time_of_day(time: Timestamp, with_seconds: bool) -> SharedString {
+    local(time, if with_seconds { "%H:%M:%S" } else { "%H:%M" })
+}
+
 /// "14:00", "Dec 20" or "Dec", for a period that starts then.
 pub fn period(start: Timestamp, span: TrafficSpan) -> SharedString {
     local(

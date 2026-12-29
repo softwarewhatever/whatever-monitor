@@ -192,8 +192,10 @@ fn write_changes(path: &Path, changes: &Receiver<AppConfig>) {
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, rgb};
-    use monitor_core::{DiskMetric, GpuMetric, MemoryMetric, NetworkMetric, TrafficSpan};
-    use monitor_design::{Appearance, ColorEngine, SchemeVariant, Typeface};
+    use monitor_core::{
+        ChartSpan, DiskMetric, GpuMetric, MemoryMetric, NetworkMetric, TrafficSpan,
+    };
+    use monitor_design::{Appearance, ChartStyle, ColorEngine, SchemeVariant, Typeface};
 
     use super::*;
     use crate::{
@@ -234,6 +236,7 @@ mod tests {
         board.dots = true;
         board.set_columns(3);
         board.resize(0, 2, 3);
+        board.set_style(0, ChartStyle::Bars);
         board.toggle(0, "vps-1", Reading::CpuTemperature);
         let from_source = Reading::Source {
             source: "api".into(),
@@ -246,10 +249,12 @@ mod tests {
             shown: false,
             grid: false,
             dots: false,
+            style: ChartStyle::Steps,
         };
         AppConfig {
             appearance,
             smooth_slides: false,
+            chart_span: ChartSpan::SixHours,
             show_fps: true,
             expanded_sidebar: false,
             servers: ServersConfig {
@@ -283,7 +288,10 @@ mod tests {
                 tab: CpuTab::Hardware,
                 chart,
                 mode: CpuChartMode::PerCore,
+                core_style: ChartStyle::Dense,
                 temperature: false,
+                temperature_style: ChartStyle::Bars,
+                mixed: true,
                 core_bars: false,
                 sleep: false,
             },
@@ -312,6 +320,8 @@ mod tests {
                     .try_into()
                     .unwrap(),
                 temperature: false,
+                temperature_style: ChartStyle::Dense,
+                mixed: true,
                 engines: false,
                 details: false,
             },
@@ -322,6 +332,7 @@ mod tests {
                     .try_into()
                     .unwrap(),
                 temperature: false,
+                temperature_style: ChartStyle::Line,
                 volumes: false,
                 details: false,
                 health: false,
@@ -332,6 +343,7 @@ mod tests {
                 metrics: vec![NetworkMetric::Sent].try_into().unwrap(),
                 history: false,
                 span: TrafficSpan::Months,
+                history_style: ChartStyle::Stacked,
                 details: false,
                 virtual_adapters: true,
             },
@@ -373,6 +385,7 @@ mod tests {
                 tab: SourcesTab::Raw,
                 selected: Some("postgres".into()),
                 chart,
+                status_style: ChartStyle::Dense,
                 sparklines: false,
             },
             failures: FailuresConfig { sources: false },
