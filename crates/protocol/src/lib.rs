@@ -6,9 +6,9 @@ use std::{
 };
 
 use monitor_core::{
-    BrokenSourceFile, Control, ControlFailure, Decoder, Encoder, FailureCause, ProcessAction,
-    Reach, Recordable, SourceProbeResult, SourceSpec, SourceWidget, SourcesList, StoredSource,
-    Timestamp, WidgetKind, WidgetWidth,
+    BrokenSourceFile, Control, ControlFailure, Decoder, Encoder, FailureCause, LongCharts,
+    ProcessAction, Reach, Recordable, SourceProbeResult, SourceSpec, SourceWidget, SourcesList,
+    StoredSource, Timestamp, WidgetKind, WidgetWidth,
 };
 
 /// Written by both sides before the first frame so stray shell noise fails fast.
@@ -33,6 +33,8 @@ const CLIENT_TEST_SOURCE: u8 = 9;
 /// need another protocol version.
 const CLIENT_SET_RECORDING: u8 = 10;
 const CLIENT_CONTROL: u8 = 11;
+/// Only for an agent that says [`CHARTS_FEATURE`].
+const CLIENT_CHARTS: u8 = 12;
 
 const AGENT_WELCOME: u8 = 1;
 const AGENT_SNAPSHOT: u8 = 2;
@@ -44,6 +46,12 @@ const AGENT_UPSERT_SOURCE_RESPONSE: u8 = 7;
 const AGENT_DELETE_SOURCE_RESPONSE: u8 = 8;
 const AGENT_TEST_SOURCE_RESPONSE: u8 = 9;
 const AGENT_CONTROL_RESPONSE: u8 = 10;
+const AGENT_CHARTS_RESPONSE: u8 = 11;
+
+/// Among the tracks of an agent, says that it answers [`ClientMessage::Charts`]. An older one would
+/// end the connection instead. As apps ignore tracks that they do not know, neither side needed
+/// another protocol version.
+pub const CHARTS_FEATURE: &str = "+charts";
 
 #[derive(Debug)]
 pub enum ProtocolError {
@@ -151,6 +159,14 @@ pub enum ClientMessage {
         request_id: u64,
         control: Control,
     },
+    /// Asks what charts are made of that end at `to`, with samples of this many milliseconds. Send it
+    /// only to an agent that says [`CHARTS_FEATURE`].
+    Charts {
+        request_id: u64,
+        tracks: Vec<String>,
+        to: Timestamp,
+        slot_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,6 +214,11 @@ pub enum AgentMessage {
     ControlResponse {
         request_id: u64,
         result: Result<(), ControlFailure>,
+    },
+    ChartsResponse {
+        request_id: u64,
+        /// By their track.
+        charts: Vec<(String, LongCharts)>,
     },
     Error {
         message: String,
@@ -659,6 +680,18 @@ pub fn write_client_message(
             w.u64(*request_id);
             w.control(control);
         }
+        ClientMessage::Charts {
+            request_id,
+            tracks,
+            to,
+            slot_ms,
+        } => {
+            w.u8(CLIENT_CHARTS);
+            w.u64(*request_id);
+            w.list(tracks, |w, track| w.text(track));
+            w.timestamp(*to);
+            w.u64(*slot_ms);
+        }
     }
     write_frame(out, &w.into_bytes())
 }
@@ -703,6 +736,12 @@ pub fn read_client_message(input: &mut impl Read) -> Result<Option<ClientMessage
         CLIENT_CONTROL => ClientMessage::Control {
             request_id: r.u64()?,
             control: r.control()?,
+        },
+        CLIENT_CHARTS => ClientMessage::Charts {
+            request_id: r.u64()?,
+            tracks: r.list(FrameReader::text)?,
+            to: r.timestamp()?,
+            slot_ms: r.u64()?,
         },
         _ => return Err(ProtocolError::MalformedFrame),
     };
@@ -814,6 +853,16 @@ pub fn write_agent_message(
             w.u64(*request_id);
             w.result(result, |_, _| {}, FrameWriter::control_failure);
         }
+        AgentMessage::ChartsResponse { request_id, charts } => {
+            w.u8(AGENT_CHARTS_RESPONSE);
+            w.u64(*request_id);
+            w.list(charts, |w, (track, charts)| {
+                w.text(track);
+                let mut encoded = Encoder::default();
+                charts.encode(&mut encoded);
+                w.bytes(&encoded.into_bytes());
+            });
+        }
         AgentMessage::Error { message } => {
             w.u8(AGENT_ERROR);
             w.text(message);
@@ -919,6 +968,14 @@ pub fn read_agent_message(input: &mut impl Read) -> Result<Option<AgentMessage>,
             request_id: r.u64()?,
             result: r.result(|_| Ok(()), FrameReader::control_failure)?,
         },
+        AGENT_CHARTS_RESPONSE => AgentMessage::ChartsResponse {
+            request_id: r.u64()?,
+            charts: r.list(|r| {
+                let track = r.text()?;
+                let charts = LongCharts::decode(&mut Decoder::new(r.bytes()?));
+                Ok((track, charts.ok_or(ProtocolError::MalformedFrame)?))
+            })?,
+        },
         AGENT_ERROR => AgentMessage::Error { message: r.text()? },
         _ => return Err(ProtocolError::MalformedFrame),
     };
@@ -1005,6 +1062,31 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn charts_round_trip() {
+        let request = ClientMessage::Charts {
+            request_id: 7,
+            tracks: vec!["cpu".into(), "gpu".into()],
+            to: Timestamp(1_700_000_000_000),
+            slot_ms: 60_000,
+        };
+        let mut bytes = Vec::new();
+        write_client_message(&mut bytes, &request).unwrap();
+        let read = read_client_message(&mut Cursor::new(bytes)).unwrap();
+        assert_eq!(read, Some(request));
+
+        let mut charts = LongCharts::new::<CpuSnapshot>(std::time::Duration::from_secs(60));
+        charts.add(Timestamp(1_700_000_000_000), [("total".into(), 12.5)]);
+        let answer = AgentMessage::ChartsResponse {
+            request_id: 7,
+            charts: vec![("cpu".into(), charts)],
+        };
+        let mut bytes = Vec::new();
+        write_agent_message(&mut bytes, &answer).unwrap();
+        let read = read_agent_message(&mut Cursor::new(bytes)).unwrap();
+        assert_eq!(read, Some(answer));
+    }
 
     #[test]
     fn controls_and_their_failures_round_trip() {

@@ -153,8 +153,8 @@ mod tests {
 
     use monitor_core::{Collector, CpuInfo, CpuSnapshot, CpuUsage, Failure, LoadFailure};
     use monitor_protocol::{
-        AgentMessage, ClientMessage, PROTOCOL_VERSION, read_agent_message, read_magic,
-        write_client_message, write_magic,
+        AgentMessage, CHARTS_FEATURE, ClientMessage, PROTOCOL_VERSION, read_agent_message,
+        read_magic, write_client_message, write_magic,
     };
 
     use super::*;
@@ -229,7 +229,7 @@ mod tests {
                 version, tracks, ..
             }) => {
                 assert_eq!(version, PROTOCOL_VERSION);
-                assert_eq!(tracks, vec!["cpu", "external_sources"]);
+                assert_eq!(tracks, ["cpu", "external_sources", CHARTS_FEATURE]);
             }
             other => panic!("expected welcome, got {other:?}"),
         }
