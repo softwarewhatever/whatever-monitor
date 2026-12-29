@@ -38,6 +38,15 @@ that time.
 | **Docker** | Containers and images |
 | **Failures** | What could not be loaded, from where and why |
 
+### See it your way
+
+- **A style for each chart:** click one to draw it as lines, areas, bars, steps or a dense view.
+- **Together:** the temperature can share a chart with the usage of the CPU or GPU. A block of the
+  Expressiveness page combines readings of any unit, of any machine.
+- **From a minute to 24 hours:** one slider sets the time for all charts, live and in the past. The
+  longer ones show averages, and start from what was already recorded.
+- **Exact values:** point at a chart to read what was measured, and when.
+
 Apps and processes can be paused, resumed and ended from their pages, and containers started and
 stopped. Not while you look at the past, of course.
 
@@ -131,6 +140,8 @@ It runs on Wayland and X11.
   to install it.
 - **SSD health** comes from UDisks, which most desktops already run.
 - **Windows** is not supported yet. Only the network collectors exist so far.
+- **Longer charts of a server** need its agent to be of version 0.1.2 or newer. With an older one
+  they only fill up while the app is open.
 - **Settings** are saved in `~/.config/whatever-monitor/config.toml`.
 
 ## Development
