@@ -1,6 +1,6 @@
 use gpui::{
-    Context, Decorations, IntoElement, MouseButton, Pixels, Render, SharedString, Subscription,
-    Window, WindowButton, WindowButtonLayout, div, prelude::*, px,
+    AnyView, Context, Decorations, IntoElement, MouseButton, Pixels, Render, SharedString,
+    Subscription, Window, WindowButton, WindowButtonLayout, div, prelude::*, px,
 };
 use gpui_m3::{
     Icon, IconButton, Theme, corner,
@@ -15,6 +15,8 @@ use crate::{NavRail, assets};
 /// `gpui-m3` has a `TopAppBar`, but it is 64 px tall and meant for a page's actions.
 pub struct TitleBar {
     title: SharedString,
+    /// Beside the buttons.
+    extra: Option<AnyView>,
     /// Pressed, but not moved yet: only moving starts a drag, so that double clicks still arrive.
     pressed: bool,
     _subscriptions: [Subscription; 2],
@@ -30,12 +32,19 @@ impl TitleBar {
     ) -> Self {
         Self {
             title: title.into(),
+            extra: None,
             pressed: false,
             _subscriptions: [
                 cx.observe_window_activation(window, |_, _, cx| cx.notify()),
                 cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()),
             ],
         }
+    }
+
+    /// Something to show beside the buttons. It cannot be used to drag the window.
+    pub fn with_extra(mut self, extra: impl Into<AnyView>) -> Self {
+        self.extra = Some(extra.into());
+        self
     }
 
     /// Whether the desktop leaves the title bar to the app.
@@ -122,6 +131,12 @@ impl Render for TitleBar {
                     .text_color(title_color)
                     .child(self.title.clone()),
             )
+            .children(self.extra.clone().map(|extra| {
+                div()
+                    .flex_none()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(extra)
+            }))
             .child(buttons(&layout.right, window))
     }
 }

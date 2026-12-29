@@ -14,7 +14,7 @@ use gpui_m3::{
     },
 };
 
-use crate::{Series, Sparkline, TabularNumbers, Track};
+use crate::{ChartStyle, Series, Sparkline, TabularNumbers, Track};
 
 pub struct Destination {
     pub label: &'static str,
@@ -670,6 +670,7 @@ pub struct RailPreview {
     reading: SharedString,
     track: Option<Track>,
     capacity: usize,
+    style: ChartStyle,
 }
 
 impl RailPreview {
@@ -690,7 +691,14 @@ impl RailPreview {
             reading: reading.into(),
             track: series.map(|(series, end)| Track::new("lines", series, end)),
             capacity,
+            style: ChartStyle::Automatic,
         }
+    }
+
+    /// How the chart is drawn.
+    pub fn style(mut self, style: ChartStyle) -> Self {
+        self.style = style;
+        self
     }
 }
 
@@ -698,6 +706,7 @@ impl RenderOnce for RailPreview {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = Theme::of(cx);
         // Unlike the large charts, it may lie on the pill of a selected destination.
+        let style = self.style;
         let chart = div()
             .size_full()
             .p(Self::CHART_PADDING)
@@ -705,10 +714,11 @@ impl RenderOnce for RailPreview {
             .border_1()
             .border_color(scheme.outline_variant)
             .bg(scheme.surface_container_lowest)
-            .children(
-                self.track
-                    .map(|track| Sparkline::new("preview", [track], self.capacity).still()),
-            );
+            .children(self.track.map(|track| {
+                Sparkline::new("preview", [track], self.capacity)
+                    .style(style)
+                    .still()
+            }));
         let reading = div()
             .truncate()
             .type_style(type_scale::BODY_SMALL)

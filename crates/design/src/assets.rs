@@ -18,6 +18,13 @@ pub const PAUSE_ICON: &str = "design/pause.svg";
 pub const PLAY_ICON: &str = "design/play.svg";
 /// Tiles of different sizes.
 pub const TILES_ICON: &str = "design/tiles.svg";
+pub(crate) const CHART_AUTO_ICON: &str = "design/chart-auto.svg";
+pub(crate) const CHART_LINE_ICON: &str = "design/chart-line.svg";
+pub(crate) const CHART_AREA_ICON: &str = "design/chart-area.svg";
+pub(crate) const CHART_BARS_ICON: &str = "design/chart-bars.svg";
+pub(crate) const CHART_STEPS_ICON: &str = "design/chart-steps.svg";
+pub(crate) const CHART_DENSE_ICON: &str = "design/chart-dense.svg";
+pub(crate) const CHART_STACKED_ICON: &str = "design/chart-stacked.svg";
 /// What something is dragged by.
 pub(crate) const GRIP: &str = "design/grip.svg";
 /// What something is resized by, in its bottom right corner.
@@ -49,7 +56,35 @@ pub const BRAND_HP_LOGO: &str = "design/hardware/brand-hp.svg";
 pub const BRAND_FRAMEWORK_LOGO: &str = "design/hardware/brand-framework.svg";
 pub const BRAND_SUPERMICRO_LOGO: &str = "design/hardware/brand-supermicro.svg";
 
-const ICONS: [(&str, &[u8]); 36] = [
+const ICONS: [(&str, &[u8]); 43] = [
+    (
+        CHART_AUTO_ICON,
+        include_bytes!("../assets/icons/chart-auto.svg"),
+    ),
+    (
+        CHART_LINE_ICON,
+        include_bytes!("../assets/icons/chart-line.svg"),
+    ),
+    (
+        CHART_AREA_ICON,
+        include_bytes!("../assets/icons/chart-area.svg"),
+    ),
+    (
+        CHART_BARS_ICON,
+        include_bytes!("../assets/icons/chart-bars.svg"),
+    ),
+    (
+        CHART_STEPS_ICON,
+        include_bytes!("../assets/icons/chart-steps.svg"),
+    ),
+    (
+        CHART_DENSE_ICON,
+        include_bytes!("../assets/icons/chart-dense.svg"),
+    ),
+    (
+        CHART_STACKED_ICON,
+        include_bytes!("../assets/icons/chart-stacked.svg"),
+    ),
     (NETWORK_ICON, include_bytes!("../assets/icons/network.svg")),
     (BATTERY_ICON, include_bytes!("../assets/icons/battery.svg")),
     (LAPTOP_ICON, include_bytes!("../assets/icons/laptop.svg")),

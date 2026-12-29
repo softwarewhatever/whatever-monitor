@@ -17,6 +17,8 @@ pub struct Grid {
     /// Without it, there are only lines.
     age_label: Option<Rc<dyn Fn(usize) -> SharedString>>,
     value_label: Rc<dyn Fn(usize) -> SharedString>,
+    /// Those of the axis at the right, if there is one.
+    right_label: Option<Rc<dyn Fn(usize) -> SharedString>>,
 }
 
 impl Grid {
@@ -43,12 +45,19 @@ impl Grid {
             every: every.max(1),
             age_label: Some(Rc::new(age_label)),
             value_label: Rc::new(percent_label),
+            right_label: None,
         }
     }
 
     /// What to call the values, which go from 0 to 100, if they are not percentages.
     pub fn values(mut self, label: impl Fn(usize) -> SharedString + 'static) -> Self {
         self.value_label = Rc::new(label);
+        self
+    }
+
+    /// A second axis, at the right, for what is [beside](crate::Series::beside) the main lines.
+    pub fn right_values(mut self, label: impl Fn(usize) -> SharedString + 'static) -> Self {
+        self.right_label = Some(Rc::new(label));
         self
     }
 
@@ -59,28 +68,37 @@ impl Grid {
             every: every.max(1),
             age_label: None,
             value_label: Rc::new(percent_label),
+            right_label: None,
         }
     }
 
     /// Paints the grid and returns the part of `area` left for the chart, which shows `steps`
-    /// samples side by side.
+    /// samples side by side. Without `has_values`, the height of the chart means nothing.
     pub(crate) fn paint(
         &self,
         area: Bounds<Pixels>,
         steps: f32,
+        has_values: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Bounds<Pixels> {
         let plot = if self.age_label.is_some() {
             // The same whatever the height, so that charts of one width line up.
-            let labels = (0..=100).step_by(25);
-            let widths = labels.map(|value| self.shape((self.value_label)(value), window).width());
-            let gutter = widths.fold(px(0.), Pixels::max) + Self::GAP;
+            let gutter = |label: &Rc<dyn Fn(usize) -> SharedString>| {
+                if !has_values {
+                    return px(0.);
+                }
+                let labels = (0..=100).step_by(25);
+                let widths = labels.map(|value| self.shape(label(value), window).width());
+                widths.fold(px(0.), Pixels::max) + Self::GAP
+            };
+            let left = gutter(&self.value_label);
+            let right = self.right_label.as_ref().map_or(px(0.), gutter);
             Bounds::from_corners(
                 // The top label is centered on its line.
-                point(area.left() + gutter, area.top() + Self::LINE_HEIGHT / 2.),
+                point(area.left() + left, area.top() + Self::LINE_HEIGHT / 2.),
                 point(
-                    area.right(),
+                    area.right() - right,
                     area.bottom() - (Self::HEIGHT - Self::LINE_HEIGHT / 2.),
                 ),
             )
@@ -90,7 +108,8 @@ impl Grid {
         let line_color = alpha(self.color, Self::LINE_OPACITY);
         let thickness = px(1.);
 
-        for percent in (0..=100).step_by(percent_step(plot.size.height)) {
+        let percents = (0..=100).step_by(percent_step(plot.size.height));
+        for percent in percents.filter(|_| has_values) {
             let y = plot.bottom() - plot.size.height * (percent as f32 / 100.);
             let start = point(plot.left(), y - thickness / 2.);
             let line = Bounds::new(start, size(plot.size.width, thickness));
@@ -99,7 +118,12 @@ impl Grid {
             if self.age_label.is_some() {
                 let label = self.shape((self.value_label)(percent), window);
                 let x = plot.left() - Self::GAP - label.width();
-                paint_label(&label, x, y - Self::LINE_HEIGHT / 2., window, cx);
+                let top = y - Self::LINE_HEIGHT / 2.;
+                paint_label(&label, x, top, window, cx);
+                if let Some(right_label) = &self.right_label {
+                    let label = self.shape(right_label(percent), window);
+                    paint_label(&label, plot.right() + Self::GAP, top, window, cx);
+                }
             }
         }
 

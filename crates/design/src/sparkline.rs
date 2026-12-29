@@ -1,24 +1,40 @@
-use std::{sync::Arc, time::Instant};
+use std::{rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{
-    App, Bounds, ContentMask, ElementId, Hsla, IntoElement, PathBuilder, Pixels, Point, RenderOnce,
+    App, Bounds, ContentMask, ElementId, Hsla, IntoElement, MouseMoveEvent, Pixels, RenderOnce,
     SharedString, Window, canvas, div, point, prelude::*, px,
 };
-use gpui_m3::theme::alpha;
+use gpui_m3::{Theme, theme::alpha};
 
-use crate::{Grid, glide::is_smooth};
+use crate::{
+    ChartStyle, Grid,
+    glide::is_smooth,
+    plot_paint::{
+        Geometry, levels, paint_bars, paint_dots, paint_line, paint_rows, paint_spot,
+        paint_spot_dot,
+    },
+    readout::{Hover, Reading, Readout},
+};
 
 /// Room above 100% and below 0% for the lines and dots that sit there.
 const MARGIN: Pixels = px(3.);
 
+/// What to call something that is counted in samples.
+type AgeLabel = Rc<dyn Fn(usize) -> SharedString>;
+
 /// One line of a [`Sparkline`], from 0 to 100, mostly percentages. `None` samples break it.
 #[derive(Clone)]
 pub struct Series {
-    samples: Arc<[Option<f32>]>,
-    color: Hsla,
-    width: Pixels,
-    dot_radius: Pixels,
+    pub(crate) samples: Arc<[Option<f32>]>,
+    pub(crate) color: Hsla,
+    /// Of the line. What fills a place of its own needs none.
+    opacity: f32,
+    pub(crate) width: Pixels,
+    pub(crate) dot_radius: Pixels,
     filled: bool,
+    name: SharedString,
+    value_label: Rc<dyn Fn(f32) -> SharedString>,
+    is_beside: bool,
 }
 
 impl Series {
@@ -27,9 +43,13 @@ impl Series {
         Self {
             samples,
             color,
+            opacity: 1.,
             width: px(2.),
             dot_radius: px(3.),
             filled: true,
+            name: SharedString::default(),
+            value_label: Rc::new(|value| format!("{value:.0}%").into()),
+            is_beside: false,
         }
     }
 
@@ -37,7 +57,7 @@ impl Series {
     pub fn small_area(samples: Arc<[Option<f32>]>, color: Hsla) -> Self {
         Self {
             width: px(1.5),
-            dot_radius: px(1.75),
+            dot_radius: px(2.),
             ..Self::area(samples, color)
         }
     }
@@ -63,13 +83,68 @@ impl Series {
     /// color builds up.
     pub fn faint(samples: Arc<[Option<f32>]>, color: Hsla) -> Self {
         Self {
-            samples,
-            color: alpha(color, 0.45),
+            opacity: 0.45,
             width: px(1.5),
             dot_radius: px(1.75),
             filled: false,
+            ..Self::area(samples, color)
         }
     }
+
+    /// What it is called under the pointer, and how its values are written there. They go from 0 to
+    /// 100, as those that are drawn.
+    pub fn named(
+        mut self,
+        name: impl Into<SharedString>,
+        value_label: impl Fn(f32) -> SharedString + 'static,
+    ) -> Self {
+        self.name = name.into();
+        self.value_label = Rc::new(value_label);
+        self
+    }
+
+    /// Says that it is not of the same kind as the main lines, so it has the axis at the right. It is
+    /// then drawn as a line over what the others are.
+    pub fn beside(mut self) -> Self {
+        self.is_beside = true;
+        self
+    }
+
+    pub(crate) fn line_color(&self) -> Hsla {
+        alpha(self.color, self.opacity)
+    }
+
+    /// The one that `age` others came after.
+    pub(crate) fn sample(&self, age: usize) -> Option<f32> {
+        self.samples[self.samples.len().checked_sub(age + 1)?]
+    }
+
+    fn look(&self, style: ChartStyle) -> Look {
+        match style {
+            ChartStyle::Line => Look::Line { filled: false },
+            ChartStyle::Area => Look::Line {
+                filled: !self.is_beside,
+            },
+            ChartStyle::Bars | ChartStyle::Stacked if !self.is_beside => Look::Bars,
+            ChartStyle::Bars | ChartStyle::Stacked => Look::Line { filled: false },
+            ChartStyle::Steps => Look::Steps {
+                filled: self.filled,
+            },
+            ChartStyle::Dense => Look::Row,
+            ChartStyle::Automatic => Look::Line {
+                filled: self.filled,
+            },
+        }
+    }
+}
+
+/// How a line is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Line { filled: bool },
+    Steps { filled: bool },
+    Bars,
+    Row,
 }
 
 /// Lines of a [`Sparkline`] that get their samples together, as those of one collector do.
@@ -97,7 +172,7 @@ impl Track {
     }
 }
 
-/// A line chart that scrolls in from the right.
+/// A chart that scrolls in from the right.
 ///
 /// The samples themselves are never animated: the whole drawing slides left at a constant speed,
 /// and each new sample starts beyond the right edge, where it is clipped.
@@ -106,9 +181,11 @@ pub struct Sparkline {
     id: ElementId,
     tracks: Vec<Track>,
     capacity: usize,
+    style: ChartStyle,
     dots: bool,
     grid: Option<Grid>,
     slides: bool,
+    time_label: Option<AgeLabel>,
 }
 
 impl Sparkline {
@@ -123,10 +200,18 @@ impl Sparkline {
             id: id.into(),
             tracks: tracks.into_iter().collect(),
             capacity,
+            style: ChartStyle::Automatic,
             dots: false,
             grid: None,
             slides: true,
+            time_label: None,
         }
+    }
+
+    /// Automatic draws each line as it was made: [filled](Series::area) or [not](Series::line).
+    pub fn style(mut self, style: ChartStyle) -> Self {
+        self.style = style;
+        self
     }
 
     /// Marks each measured sample, as opposed to the line drawn between them.
@@ -140,6 +225,13 @@ impl Sparkline {
         self
     }
 
+    /// Says what was measured under the pointer. `time_label` gets how many samples ago that was. The
+    /// series need [names](Series::named).
+    pub fn readout(mut self, time_label: impl Fn(usize) -> SharedString + 'static) -> Self {
+        self.time_label = Some(Rc::new(time_label));
+        self
+    }
+
     /// Moves on at once with each sample, without a frame in between. For a chart so narrow that a
     /// sample is about a pixel, where sliding could not be seen.
     pub fn still(mut self) -> Self {
@@ -150,11 +242,12 @@ impl Sparkline {
 
 impl RenderOnce for Sparkline {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = Arc::new(self.id);
         let tracks: Vec<_> = self
             .tracks
             .into_iter()
             .map(|track| {
-                let id = ElementId::NamedChild(Arc::new(self.id.clone()), track.name);
+                let id = ElementId::NamedChild(id.clone(), track.name);
                 let pending = if self.slides {
                     scroll(id, track.end, window, cx)
                 } else {
@@ -163,8 +256,56 @@ impl RenderOnce for Sparkline {
                 (track.series, pending)
             })
             .collect();
+        let style = self.style;
+        let fills_slots = matches!(
+            style,
+            ChartStyle::Bars | ChartStyle::Stacked | ChartStyle::Steps | ChartStyle::Dense
+        );
         // The oldest samples stay beyond the left edge, so no gap opens there while sliding.
         let steps = self.capacity as f32 - 1. - Scroll::MAX_PENDING;
+        let geometry = move |plot, pending| Geometry {
+            plot,
+            steps,
+            pending,
+            fills_slots,
+        };
+        // The tracks move apart by less than a sample, so one says which it is for all.
+        let first_pending = tracks.first().map_or(0., |(_, pending)| *pending);
+
+        let hover = self.time_label.is_some().then(|| {
+            let id = ElementId::NamedChild(id.clone(), "hover".into());
+            window.use_keyed_state(id, cx, |_, _| Hover::default())
+        });
+        let spot = hover.as_ref().and_then(|hover| {
+            let Hover { pointer, plot } = *hover.read(cx);
+            let geometry = geometry(plot, first_pending);
+            let age = geometry.age_at(pointer?.x);
+            Some((geometry, age))
+        });
+        let readout = spot.zip(self.time_label).map(|((geometry, age), label)| {
+            let lines = tracks.iter().flat_map(|(series, _)| series);
+            let readings = lines.filter_map(|series| {
+                let value = series.sample(age)?;
+                Some(Reading {
+                    color: series.color,
+                    name: series.name.clone(),
+                    value: (series.value_label)(value),
+                    height: value,
+                })
+            });
+            let x = geometry.x(age).min(geometry.plot.right());
+            Readout {
+                at: point(x, geometry.plot.top()),
+                chart: geometry.plot,
+                time: label(age),
+                readings: readings.collect(),
+            }
+        });
+
+        let spot = spot.map(|(_, age)| age);
+        let spot_color = Theme::of(cx).on_surface;
+        let (dots, grid) = (self.dots, self.grid);
+        let painted = hover.clone();
         let chart = canvas(
             |_, _, _| {},
             move |bounds, (), window, cx| {
@@ -172,33 +313,115 @@ impl RenderOnce for Sparkline {
                 if !bounds.intersects(&window.content_mask().bounds) {
                     return;
                 }
-                let plot = match &self.grid {
-                    Some(grid) => grid.paint(bounds, steps, window, cx),
+                let is_dense = style == ChartStyle::Dense;
+                let plot = match &grid {
+                    Some(grid) => grid.paint(bounds, steps, !is_dense, window, cx),
                     None => plot(bounds),
                 };
+                if let Some(hover) = &painted {
+                    hover.update(cx, |hover, _| hover.plot = plot);
+                }
                 // Keeps the samples that wait beyond either side out of the labels.
                 let visible = Bounds::from_corners(
                     point(plot.left(), plot.top() - MARGIN),
                     point(plot.right(), plot.bottom() + MARGIN),
                 );
                 window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
-                    let lines = tracks.iter().flat_map(|(series, pending)| {
-                        series.iter().map(move |line| (line, *pending))
-                    });
-                    for (series, pending) in lines {
-                        let runs = runs(&series.samples, pending, steps, plot);
-                        for run in &runs {
-                            paint_line(series, run, plot.bottom(), window);
-                        }
-                        if self.dots {
-                            paint_dots(series, &runs, window);
-                        }
-                    }
+                    let lines: Vec<_> = tracks
+                        .iter()
+                        .flat_map(|(series, pending)| {
+                            let geometry = geometry(plot, *pending);
+                            series.iter().map(move |line| (line, geometry))
+                        })
+                        .collect();
+                    paint(&lines, style, dots, spot, spot_color, window);
                 });
             },
         )
         .size_full();
-        div().size_full().overflow_hidden().child(chart)
+        let Some(hover) = hover else {
+            return div().size_full().overflow_hidden().child(chart);
+        };
+        let (moved, left, pressed) = (hover.clone(), hover.clone(), hover);
+        div().size_full().child(
+            div()
+                .id(ElementId::NamedChild(id, "plot".into()))
+                .size_full()
+                .overflow_hidden()
+                .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
+                    moved.update(cx, |hover, cx| {
+                        let geometry = geometry(hover.plot, first_pending);
+                        let before = hover.pointer.map(|before| geometry.age_at(before.x));
+                        hover.pointer = Some(event.position);
+                        if before != Some(geometry.age_at(event.position.x)) {
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_hover(move |is_over, _, cx| {
+                    if !is_over {
+                        clear(&left, cx);
+                    }
+                })
+                // A menu opens there.
+                .on_any_mouse_down(move |_, _, cx| clear(&pressed, cx))
+                .child(chart)
+                .children(readout),
+        )
+    }
+}
+
+pub(crate) fn clear(hover: &gpui::Entity<Hover>, cx: &mut App) {
+    hover.update(cx, |hover, cx| {
+        if hover.pointer.take().is_some() {
+            cx.notify();
+        }
+    });
+}
+
+fn paint(
+    lines: &[(&Series, Geometry)],
+    style: ChartStyle,
+    dots: bool,
+    spot: Option<usize>,
+    spot_color: Hsla,
+    window: &mut Window,
+) {
+    if style == ChartStyle::Dense {
+        paint_rows(lines, window);
+    }
+    let bars = lines
+        .iter()
+        .filter(|(line, _)| line.look(style) == Look::Bars);
+    paint_bars(&bars.copied().collect::<Vec<_>>(), window);
+    if let (Some(age), Some((_, geometry))) = (spot, lines.first()) {
+        paint_spot(geometry, age, spot_color, window);
+    }
+    for (series, geometry) in lines {
+        let bottom = geometry.plot.bottom();
+        let has_dots = match series.look(style) {
+            Look::Line { filled } => {
+                let runs = geometry.runs(&series.samples);
+                for run in &runs {
+                    paint_line(series, filled, run, bottom, window);
+                }
+                if dots {
+                    paint_dots(series, &runs, window);
+                }
+                true
+            }
+            Look::Steps { filled } => {
+                for run in geometry.runs(&series.samples) {
+                    let levels = levels(&run, geometry.step());
+                    paint_line(series, filled, &levels, bottom, window);
+                }
+                false
+            }
+            Look::Bars | Look::Row => false,
+        };
+        if let Some(age) = spot.filter(|_| has_dots) {
+            paint_spot_dot(series, geometry, age, window);
+        }
     }
 }
 
@@ -208,108 +431,6 @@ pub(crate) fn plot(area: Bounds<Pixels>) -> Bounds<Pixels> {
         point(area.left(), area.top() + MARGIN),
         point(area.right(), area.bottom() - MARGIN),
     )
-}
-
-fn paint_line(series: &Series, run: &[Point<Pixels>], bottom: Pixels, window: &mut Window) {
-    let [first, rest @ ..] = run else { return };
-    let Some(last) = rest.last() else { return };
-
-    if series.filled {
-        let mut area = PathBuilder::fill();
-        area.move_to(point(first.x, bottom));
-        for &position in run {
-            area.line_to(position);
-        }
-        area.line_to(point(last.x, bottom));
-        area.close();
-        if let Ok(path) = area.build() {
-            window.paint_path(path, alpha(series.color, 0.16));
-        }
-    }
-
-    let mut stroke = PathBuilder::stroke(series.width);
-    stroke.move_to(*first);
-    for &position in rest {
-        stroke.line_to(position);
-    }
-    if let Ok(path) = stroke.build() {
-        window.paint_path(path, series.color);
-    }
-}
-
-/// Paints all of a series' dots as one path. Rounded quads would be simpler, but GPUI snaps those
-/// to whole pixels, which makes them tremble against the sliding line.
-///
-/// Merging the dots of every series into a single path measured no faster than one path each.
-fn paint_dots(series: &Series, runs: &[Vec<Point<Pixels>>], window: &mut Window) {
-    let mut dots = PathBuilder::fill();
-    for &center in runs.iter().flatten() {
-        if series.dot_radius < px(2.) {
-            add_octagon(&mut dots, center, series.dot_radius);
-        } else {
-            add_circle(&mut dots, center, series.dot_radius);
-        }
-    }
-    if let Ok(path) = dots.build() {
-        window.paint_path(path, series.color);
-    }
-}
-
-fn add_circle(path: &mut PathBuilder, center: Point<Pixels>, radius: Pixels) {
-    let radii = point(radius, radius);
-    let left = point(center.x - radius, center.y);
-    let right = point(center.x + radius, center.y);
-    path.move_to(left);
-    path.arc_to(radii, px(0.), false, true, right);
-    path.arc_to(radii, px(0.), false, true, left);
-    path.close();
-}
-
-/// Looks the same as a circle at a few pixels across, for half the cost.
-fn add_octagon(path: &mut PathBuilder, center: Point<Pixels>, radius: Pixels) {
-    // Half the length of a side: tan(22.5°).
-    let half = radius * 0.414_213_57;
-    let corners = [
-        (-half, -radius),
-        (half, -radius),
-        (radius, -half),
-        (radius, half),
-        (half, radius),
-        (-half, radius),
-        (-radius, half),
-        (-radius, -half),
-    ];
-    path.add_polygon(
-        &corners.map(|(x, y)| point(center.x + x, center.y + y)),
-        true,
-    );
-}
-
-/// Positions of each unbroken stretch of samples. The newest sits `pending` steps beyond the right
-/// edge, and `steps` of them span the width.
-fn runs(
-    samples: &[Option<f32>],
-    pending: f32,
-    steps: f32,
-    bounds: Bounds<Pixels>,
-) -> Vec<Vec<Point<Pixels>>> {
-    let step = bounds.size.width / steps;
-    let newest = samples.len().saturating_sub(1);
-    let mut runs = vec![Vec::new()];
-    for (index, sample) in samples.iter().enumerate() {
-        match sample {
-            Some(value) => {
-                let x = bounds.right() + step * (pending - (newest - index) as f32);
-                let y = bounds.bottom() - bounds.size.height * (value / 100.).clamp(0., 1.);
-                runs.last_mut()
-                    .expect("starts with one run")
-                    .push(point(x, y));
-            }
-            None => runs.push(Vec::new()),
-        }
-    }
-    runs.retain(|run| !run.is_empty());
-    runs
 }
 
 /// How far the chart still has to slide, in samples, to bring the newest one to the right edge.
@@ -367,42 +488,81 @@ fn scroll(id: ElementId, end: u64, window: &mut Window, cx: &mut App) -> f32 {
 mod tests {
     use std::time::Duration;
 
-    use gpui::size;
+    use gpui::{Context, Entity, Modifiers, Render, TestAppContext, rgb, size};
 
     use super::*;
-
-    fn bounds() -> Bounds<Pixels> {
-        Bounds::new(point(px(10.), px(0.)), size(px(100.), px(50.)))
-    }
+    use crate::ChartClass;
 
     #[test]
-    fn splits_at_gaps_and_aligns_to_the_right() {
-        let samples = [
-            Some(0.),
-            Some(100.),
-            None,
-            Some(50.),
-            None,
-            Some(50.),
-            Some(200.),
-        ];
-        assert_eq!(
-            runs(&samples, 0., 10., bounds()),
-            [
-                vec![point(px(50.), px(50.)), point(px(60.), px(0.))],
-                vec![point(px(80.), px(25.))],
-                vec![point(px(100.), px(25.)), point(px(110.), px(0.))],
-            ]
-        );
+    fn what_has_its_own_axis_stays_a_line_over_bars() {
+        let series = Series::area([Some(1.)].into(), Hsla::default());
+        let beside = series.clone().beside();
+        assert_eq!(series.look(ChartStyle::Bars), Look::Bars);
+        assert_eq!(series.look(ChartStyle::Area), Look::Line { filled: true });
+        for style in [ChartStyle::Bars, ChartStyle::Area] {
+            assert_eq!(beside.look(style), Look::Line { filled: false });
+        }
     }
 
-    #[test]
-    fn pending_samples_wait_beyond_the_right_edge() {
-        let positions = runs(&[Some(0.), Some(100.)], 1., 10., bounds());
-        assert_eq!(
-            positions,
-            [vec![point(px(110.), px(50.)), point(px(120.), px(0.))]]
-        );
+    struct Chart {
+        style: ChartStyle,
+        samples: Vec<Option<f32>>,
+    }
+
+    impl Render for Chart {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let color = rgb(0xff0000).into();
+            let line = |samples: Vec<Option<f32>>| {
+                Series::area(samples.into(), color).named("Usage", |value| value.to_string().into())
+            };
+            let other = line(self.samples.iter().rev().copied().collect()).beside();
+            let series = [line(self.samples.clone()), other];
+            let chart = Sparkline::new("chart", [Track::new("a", series, 60)], 60)
+                .style(self.style)
+                .dots(true)
+                .readout(|age| age.to_string().into());
+            div().size_full().child(chart)
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (Entity<Chart>, &mut gpui::VisualTestContext) {
+        cx.update(crate::init);
+        let (chart, cx) = cx.add_window_view(|_, _| Chart {
+            style: ChartStyle::Automatic,
+            samples: (0..60).map(|it| (it != 30).then_some(it as f32)).collect(),
+        });
+        cx.simulate_resize(size(px(600.), px(300.)));
+        (chart, cx)
+    }
+
+    #[gpui::test]
+    fn every_style_is_drawn_and_read_under_the_pointer(cx: &mut TestAppContext) {
+        let (chart, cx) = open(cx);
+        for style in ChartClass::Values
+            .styles()
+            .iter()
+            .chain(&[ChartStyle::Stacked])
+        {
+            chart.update(cx, |chart, cx| {
+                chart.style = *style;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("readout").is_none(), "{style:?}");
+            for x in [5., 300., 595.] {
+                cx.simulate_mouse_move(point(px(x), px(150.)), None, Modifiers::default());
+                cx.run_until_parked();
+                let card = cx.debug_bounds("readout").expect("a card");
+                assert!(
+                    card.left() >= px(0.) && card.right() <= px(600.),
+                    "{card:?}"
+                );
+            }
+            let spot = point(px(300.), px(150.));
+            cx.simulate_click(spot, Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("readout").is_none(), "a menu may open");
+        }
     }
 
     #[test]

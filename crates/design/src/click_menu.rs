@@ -1,15 +1,24 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
-    Pixels, Point, RenderOnce, SharedString, Window, div, prelude::*, px,
+    Anchor, AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, IntoElement,
+    KeyDownEvent, Pixels, Point, RenderOnce, SharedString, Window, div, prelude::*, px,
 };
-use gpui_m3::{Checkbox, Menu, MenuItem, context_menu};
+use gpui_m3::{
+    Checkbox, Icon, Menu, MenuItem, Theme, Tooltip, context_menu,
+    theme::{
+        corner,
+        type_scale::{self, TypeScaleExt},
+    },
+};
+
+use crate::{ChartClass, ChartStyle};
 
 /// Keeps the backgrounds of selected lines apart.
 const GAP: Pixels = px(4.);
 
 type Handler = Rc<dyn Fn(&mut App)>;
+type OnStyle = Rc<dyn Fn(ChartStyle, &mut App)>;
 
 /// One line of a [`ClickMenu`].
 pub struct Choice {
@@ -65,6 +74,7 @@ pub struct ClickMenu {
     id: SharedString,
     content: AnyElement,
     choices: Vec<Choice>,
+    styles: Option<(ChartClass, ChartStyle, OnStyle)>,
 }
 
 struct State {
@@ -86,7 +96,19 @@ impl ClickMenu {
             id: id.into(),
             content: content.into_any_element(),
             choices: choices.into_iter().collect(),
+            styles: None,
         }
+    }
+
+    /// Also offers how the chart is drawn, first. The menu stays open, to try several.
+    pub fn styles(
+        mut self,
+        class: ChartClass,
+        selected: ChartStyle,
+        choose: impl Fn(ChartStyle, &mut App) + 'static,
+    ) -> Self {
+        self.styles = Some((class, class.resolve(selected), Rc::new(choose)));
+        self
     }
 }
 
@@ -96,6 +118,7 @@ impl RenderOnce for ClickMenu {
             id,
             content,
             choices,
+            styles,
         } = self;
         let state = window.use_keyed_state(
             ElementId::from(SharedString::from(format!("{id}-menu"))),
@@ -117,7 +140,30 @@ impl RenderOnce for ClickMenu {
         };
 
         let menu = state.read(cx).open.map(|position| {
-            let menu = Menu::new("menu").width(240.).origin(Anchor::TopLeft);
+            let menu = Menu::new("menu").width(252.).origin(Anchor::TopLeft);
+            let menu = match styles {
+                Some((class, selected, choose)) => {
+                    let row = {
+                        let (name, tiles) =
+                            style_parts(class, selected, cx, move |style, cx| choose(style, cx));
+                        div()
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(name.px_1())
+                            .child(tiles)
+                    };
+                    let menu = menu.item(row);
+                    if choices.is_empty() {
+                        menu
+                    } else {
+                        menu.separator()
+                    }
+                }
+                None => menu,
+            };
             let menu = choices
                 .into_iter()
                 .enumerate()
@@ -168,6 +214,67 @@ impl RenderOnce for ClickMenu {
             )
             .children(menu)
     }
+}
+
+/// Offers the styles of a class, with the name of the one that is selected, in one line.
+pub fn style_choice(
+    class: ChartClass,
+    selected: ChartStyle,
+    cx: &App,
+    choose: impl Fn(ChartStyle, &mut App) + 'static,
+) -> Div {
+    let (name, tiles) = style_parts(class, selected, cx, choose);
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(name)
+        .child(tiles)
+}
+
+/// The name of the selected style, and a tile for each.
+fn style_parts(
+    class: ChartClass,
+    selected: ChartStyle,
+    cx: &App,
+    choose: impl Fn(ChartStyle, &mut App) + 'static,
+) -> (Div, Div) {
+    let scheme = Theme::of(cx);
+    let selected = class.resolve(selected);
+    let choose = Rc::new(choose);
+    let tiles = class.styles().iter().map(|&style| {
+        let choose = choose.clone();
+        let (background, color) = if style == selected {
+            (scheme.primary, scheme.on_primary)
+        } else {
+            (scheme.surface_container_highest, scheme.on_surface_variant)
+        };
+        div()
+            .id(style.label())
+            .debug_selector(|| format!("style-{}", style.label()))
+            .size(px(34.))
+            .rounded(corner::S)
+            .bg(background)
+            .cursor_pointer()
+            .hover(|tile| tile.opacity(0.8))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(style.icon()).size(px(20.)).color(color))
+            .tooltip(Tooltip::text(style.label()))
+            .on_click(move |_, _, cx| choose(style, cx))
+    });
+    let name = div()
+        .flex()
+        .gap_1()
+        .type_style(type_scale::BODY_MEDIUM)
+        .child(div().text_color(scheme.on_surface_variant).child("Style:"))
+        .child(
+            div()
+                .type_emphasized(type_scale::BODY_MEDIUM)
+                .child(selected.label()),
+        );
+    (name, div().flex().gap_1().children(tiles))
 }
 
 fn row(index: usize, choice: Choice, close: impl Fn(&mut App) + 'static) -> impl IntoElement {
