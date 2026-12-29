@@ -6,6 +6,7 @@ mod engine;
 mod failure;
 mod gate;
 mod history;
+mod long_charts;
 mod record;
 mod recordings;
 mod snapshot;
@@ -25,6 +26,7 @@ pub use history::{
     CpuHistory, DiskHistory, GpuHistory, History, Lines, Measured, MemoryHistory, Metric,
     NetworkHistory, TemperatureHistory, Temperatures,
 };
+pub use long_charts::{ChartSpan, LongCharts};
 pub use record::{Decoder, Encoder, Recordable, Timestamp};
 pub use snapshot::{
     AdapterKind, AppInfo, AppListSnapshot, Battery, BatteryState, Chassis, CompressedMemory,

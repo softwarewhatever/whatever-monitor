@@ -6,7 +6,10 @@
 //! needs. The formula then has a name, a place and a test, instead of being lost in a collector.
 //! The one for every platform is here, and the others are next to the collector that needs them.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use jiff::{ToSpan, ZonedDateTime, civil::DateTime, tz::TimeZone};
 use serde::{Deserialize, Serialize};
@@ -56,6 +59,25 @@ impl Default for TrafficChart {
 impl TrafficChart {
     /// So that the few bytes of an idle adapter do not look like a lot.
     const MIN_TOP: u64 = 16 << 10;
+
+    /// From speeds in bytes per second.
+    pub(crate) fn of_rates(rates: Vec<(NetworkMetric, Arc<[Option<f32>]>)>) -> Self {
+        let known = rates
+            .iter()
+            .flat_map(|(_, samples)| samples.iter().flatten());
+        let peak = known.fold(0_f32, |peak, rate| peak.max(*rate)) as u64;
+        let top = Self::top_for(std::iter::once(NetworkRates {
+            received: peak,
+            sent: peak,
+        }));
+        let percent = |rate: &Option<f32>| rate.map(|rate| rate / top as f32 * 100.);
+        let lines = rates.into_iter();
+        let lines = lines.map(|(metric, samples)| (metric, samples.iter().map(percent).collect()));
+        Self {
+            lines: lines.collect(),
+            top,
+        }
+    }
 
     /// The lowest power of two that nothing goes above. It seldom changes, and its quarters are
     /// round numbers too.

@@ -43,7 +43,8 @@ impl Temperatures {
     }
 }
 
-/// Something that a chart can show over time, always in percent.
+/// Something that a chart can show over time. Its samples are from 0 to 100, which is the top of the
+/// axis: what is not a percentage is relative to a top that the chart of the page chooses.
 pub trait Metric: Copy + Eq + Debug + Send + Sync + 'static {
     /// In the order to list them.
     const ALL: &'static [Self];

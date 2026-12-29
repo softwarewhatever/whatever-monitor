@@ -26,6 +26,10 @@ impl Recordable for Number {
         let sum = records.iter().map(|(_, number)| number.0).sum();
         (!records.is_empty()).then_some(Self(sum))
     }
+
+    fn chart_values(&self) -> Vec<(String, f32)> {
+        vec![("number".into(), self.0 as f32)]
+    }
 }
 
 const DAY: Limits = Limits {
@@ -300,4 +304,21 @@ fn raw_records_match_restore() {
         })
         .collect();
     assert_eq!(Number::restore(decoded), timeline.restore::<Number>(at(12)));
+}
+
+#[test]
+fn charts_average_what_was_recorded_and_keep_gaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let (timeline, _lock) = open(dir.path(), DAY, 10_000);
+    for (seconds, number) in [(9400, 7), (9730, 10), (9750, 20), (9980, 40), (10_100, 99)] {
+        append(&timeline, record(Number::NAME, seconds, number));
+    }
+    let slot = Duration::from_secs(60);
+    let charts = timeline.charts::<Number>(at(10_000), slot);
+    let numbers = charts.means("number").unwrap();
+    let known: Vec<_> = numbers.iter().flatten().copied().collect();
+    assert_eq!(known, [7., 15., 40.], "and nothing after that moment");
+    // From 9720 to 9780 is one slot, and the last begins at 9960.
+    let latest = &numbers[numbers.len() - 5..];
+    assert_eq!(latest, [Some(15.), None, None, None, Some(40.)]);
 }
