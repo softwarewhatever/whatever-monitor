@@ -60,6 +60,16 @@ pub struct ExternalSourcesCollector {
     failures: FailureLog,
 }
 
+/// How often it looks for sources that are due.
+const TICK: Duration = Duration::from_secs(1);
+
+/// When a source is due that was scraped in the tick that began at `now`. That is half a tick early:
+/// a tick may come a bit sooner than the last one did, and the source would then wait for another.
+/// Its charts count on a sample for each interval.
+fn next_scrape(now: Instant, interval_secs: u32) -> Instant {
+    now + Duration::from_secs(interval_secs.into()) - TICK / 2
+}
+
 impl ExternalSourcesCollector {
     pub fn new(store: Arc<SourceStore>) -> Self {
         Self {
@@ -92,7 +102,6 @@ impl ExternalSourcesCollector {
                 health: SourceHealth::Disabled,
                 metrics: Vec::new(),
             };
-            state.next_scrape = Instant::now() + Duration::from_secs(spec.interval_secs.into());
             return;
         }
 
@@ -118,7 +127,6 @@ impl ExternalSourcesCollector {
                     },
                     metrics,
                 };
-                state.next_scrape = Instant::now() + Duration::from_secs(spec.interval_secs.into());
                 return;
             }
             Err(err) => {
@@ -140,7 +148,6 @@ impl ExternalSourcesCollector {
                     },
                     metrics,
                 };
-                state.next_scrape = Instant::now() + Duration::from_secs(spec.interval_secs.into());
                 return;
             }
         };
@@ -202,7 +209,6 @@ impl ExternalSourcesCollector {
             },
             metrics,
         };
-        state.next_scrape = Instant::now() + Duration::from_secs(spec.interval_secs.into());
     }
 }
 
@@ -216,7 +222,7 @@ impl Collector for ExternalSourcesCollector {
     type Output = ExternalSourcesSnapshot;
 
     fn interval(&self) -> Duration {
-        Duration::from_secs(1)
+        TICK
     }
 
     fn collect(&mut self) -> ExternalSourcesSnapshot {
@@ -276,6 +282,7 @@ impl Collector for ExternalSourcesCollector {
 
             if now_instant >= state.next_scrape {
                 Self::scrape_source(&spec, allow_remote, state, &mut self.failures);
+                state.next_scrape = next_scrape(now_instant, spec.interval_secs);
             } else {
                 // Report previous failure while waiting for next scrape interval.
                 if let SourceHealth::Down { reason, .. } = &state.last_reading.health {
@@ -326,6 +333,18 @@ mod tests {
             }
         });
         format!("http://{addr}/metrics")
+    }
+
+    #[test]
+    fn a_tick_that_comes_early_does_not_skip_a_scrape() {
+        let now = Instant::now();
+        let jitter = Duration::from_millis(100);
+        for interval in [1, 5, 30] {
+            let due = next_scrape(now, interval);
+            let tick = |count| now + TICK * count;
+            assert!(tick(interval) - jitter >= due, "every {interval} s");
+            assert!(tick(interval - 1) + jitter < due, "every {interval} s");
+        }
     }
 
     #[test]
