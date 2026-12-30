@@ -227,6 +227,12 @@ fn blocks_are_filled_from_the_picker(cx: &mut TestAppContext) {
     click("kind-Temperature", cx);
     click("reading-CPU temperature", cx);
     assert_eq!(lines(0, cx), 3);
+    click("kind-Temperature", cx);
+    click("kind-Power", cx);
+    assert!(cx.debug_bounds("reading-Memory power").is_some());
+    assert!(cx.debug_bounds("reading-First power").is_some());
+    click("reading-CPU power", cx);
+    assert_eq!(lines(0, cx), 4, "a third unit");
     click("style-Bars", cx);
     let style = cx.update(|_, cx| cx.global::<AppConfig>().board.blocks()[0].style());
     assert_eq!(style, monitor_design::ChartStyle::Bars);

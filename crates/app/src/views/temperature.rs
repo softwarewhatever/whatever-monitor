@@ -5,7 +5,7 @@ use gpui::{
     App, Context, Entity, IntoElement, Pixels, Render, Size, StyleRefinement, Subscription, Window,
     prelude::*,
 };
-use monitor_core::Temperatures;
+use monitor_core::SensorSamples;
 use monitor_design::{ChartClass, ChartStyle, ClickMenu, Series, Theme};
 
 use super::{
@@ -37,7 +37,7 @@ pub trait TemperatureSource: Sized + 'static {
     fn clock(&self, cx: &App) -> ChartClock;
 
     /// The recent temperatures and the current one. `None` if there is nothing to show them of.
-    fn temperatures(&self, cx: &App) -> Option<(Temperatures, Option<f32>)>;
+    fn temperatures(&self, cx: &App) -> Option<(SensorSamples, Option<f32>)>;
 }
 
 /// It is redrawn on every frame while it slides, so it is a view of its own. Show it with
@@ -71,7 +71,7 @@ impl<S: TemperatureSource> TemperatureChart<S> {
         let style = ChartClass::Values.resolve(config.style);
         let color = Theme::of(cx).primary;
         let (series, current) = match self.source.temperatures(cx) {
-            Some((Temperatures { samples, end }, current)) => (
+            Some((SensorSamples { samples, end }, current)) => (
                 {
                     let series = Series::area(samples, color)
                         .named(TEMPERATURE, |value| ValueAxis::CELSIUS.reading(value));
@@ -139,6 +139,10 @@ mod tests {
     #[gpui::test]
     fn each_page_can_hide_it_apart_from_the_main_chart(cx: &mut TestAppContext) {
         let (hub, _engine, wakes) = cx.update(fake_app);
+        // It would be another chart that the grid is for.
+        cx.update(|cx| {
+            AppConfig::update(cx, |app| (app.cpu.power, app.gpu.power) = (false, false));
+        });
         let (_root, cx) = cx.add_window_view(RootView::new);
         cx.simulate_resize(size(px(900.), px(1400.)));
         for (page, chart, main) in PAGES {

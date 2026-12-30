@@ -292,6 +292,8 @@ mod tests {
                 temperature: false,
                 temperature_style: ChartStyle::Bars,
                 mixed: true,
+                power: false,
+                power_style: ChartStyle::Steps,
                 core_bars: false,
                 sleep: false,
             },
@@ -301,6 +303,8 @@ mod tests {
                 metrics: vec![MemoryMetric::Swap, MemoryMetric::Waiting]
                     .try_into()
                     .unwrap(),
+                power: false,
+                power_style: ChartStyle::Line,
                 advanced: true,
                 apps: MemoryAppsConfig {
                     small: true,
@@ -322,6 +326,8 @@ mod tests {
                 temperature: false,
                 temperature_style: ChartStyle::Dense,
                 mixed: true,
+                power: false,
+                power_style: ChartStyle::Bars,
                 engines: false,
                 details: false,
             },

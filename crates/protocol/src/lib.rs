@@ -1254,7 +1254,8 @@ mod tests {
             history: [].into(),
             core_history: Vec::new(),
             history_end: 0,
-            temperatures: monitor_core::Temperatures::default(),
+            temperatures: monitor_core::SensorSamples::default(),
+            power: monitor_core::SensorSamples::default(),
         };
         let messages = [
             AgentMessage::Welcome {

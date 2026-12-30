@@ -23,6 +23,15 @@ pub enum Unit {
     },
 }
 
+impl Unit {
+    pub fn watts() -> Self {
+        Self::Amount {
+            unit: Some("W".into()),
+            rate: false,
+        }
+    }
+}
+
 /// A line to be drawn with others.
 pub struct Line {
     /// As it was measured, in its unit.

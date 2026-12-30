@@ -16,7 +16,10 @@ use super::{
     card::{Adapter, read_hex},
     engines::EngineLoads,
 };
-use crate::sysfs::Attribute;
+use crate::{
+    power::{self, CardPower},
+    sysfs::Attribute,
+};
 
 pub(super) struct AmdGpu {
     device: PathBuf,
@@ -34,8 +37,8 @@ pub(super) struct AmdGpu {
     core_levels: Attribute,
     memory_levels: Attribute,
     temperature: Attribute,
-    power_average: Attribute,
-    power_input: Attribute,
+    /// An APU's is that of the whole chip, with the CPU.
+    power: CardPower,
 }
 
 impl AmdGpu {
@@ -46,8 +49,7 @@ impl AmdGpu {
         Self {
             device: device.to_owned(),
             vram_kind: OnceCell::new(),
-            // The voltage of the CPU's northbridge, which only an APU is next to.
-            integrated: sensor("in1_label").text().as_deref() == Ok("vddnb"),
+            integrated: power::is_apu(&sensors),
             combined_video: has_combined_video(device),
             busy: open("gpu_busy_percent"),
             vram: MemoryFiles::open(device, "vram"),
@@ -57,8 +59,7 @@ impl AmdGpu {
             core_levels: open("pp_dpm_sclk"),
             memory_levels: open("pp_dpm_mclk"),
             temperature: sensor("temp1_input"),
-            power_average: sensor("power1_average"),
-            power_input: sensor("power1_input"),
+            power: CardPower::open(&sensors),
         }
     }
 
@@ -100,11 +101,6 @@ impl Adapter for AmdGpu {
     }
 
     fn read(&self, loads: Option<&EngineLoads>, failures: &mut FailureLog) -> GpuReadings {
-        let power = self
-            .power_average
-            .number()
-            .or_else(|_| self.power_input.number())
-            .map(|microwatts| microwatts as f32 / 1_000_000.);
         GpuReadings {
             usage: self
                 .busy
@@ -120,7 +116,7 @@ impl Adapter for AmdGpu {
                 self.temperature.thousandths(),
                 failures,
             ),
-            power_watts: self.power_input.load("Power", power, failures),
+            power_watts: self.power.load(failures),
         }
     }
 }

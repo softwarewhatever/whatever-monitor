@@ -179,6 +179,7 @@ fn unit(reading: &Reading) -> Unit {
         // It has no axis: see `statuses`.
         Scale::Percent | Scale::Status => Unit::Percent,
         Scale::Celsius => Unit::Celsius,
+        Scale::Watts => Unit::watts(),
         Scale::Amount { unit, rate } => Unit::Amount {
             unit: unit.map(Into::into),
             rate,

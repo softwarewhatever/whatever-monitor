@@ -28,9 +28,9 @@ that time.
 |---|---|
 | **System** | The whole computer: gauges, hardware, storage and network |
 | **Expressiveness** | One board for all your machines: choose the charts, combine readings of this computer and your servers, drag and resize |
-| **CPU** | Usage as a whole or per core, clocks, temperature, and which cores are asleep |
-| **Memory** | RAM and swap, what they are used for, and which apps use them |
-| **GPU** | Usage, engines, video memory, clocks and temperature |
+| **CPU** | Usage as a whole or per core, clocks, temperature, power, and which cores are asleep |
+| **Memory** | RAM and swap, what they are used for, which apps use them, and their power where it is measured |
+| **GPU** | Usage, engines, video memory, clocks, temperature and power |
 | **Disks** | Activity, speed, volumes, and the temperature and health of SSDs |
 | **Network** | Speed of each adapter, and traffic by hour, day and month |
 | **Apps** | What each app uses, with all its processes |
@@ -136,6 +136,13 @@ It runs on Wayland and X11.
 
 - **Graphics cards:** AMD cards, with the `amdgpu` driver, report the most. For others it shows what
   the kernel tells about every card, which depends on the driver.
+- **Power of the CPU and memory:** most kernels let only the administrator read it. To allow it until
+  the next restart of the computer, run `sudo chmod a+r /sys/class/powercap/intel-rapl:*/energy_uj`
+  (also for AMD) and open the app again. It is restricted because a program could learn secrets of
+  others from exact readings. An AMD CPU with integrated graphics may not need it: its graphics
+  report the power of the whole chip. The power of the memory is mostly measured on servers and some
+  laptops.
+- **Power of graphics cards** is that of AMD cards, for now.
 - **Traffic history** needs [vnStat](https://humdi.net/vnstat/). Without it, the Network page says how
   to install it.
 - **SSD health** comes from UDisks, which most desktops already run.

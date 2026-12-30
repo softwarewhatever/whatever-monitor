@@ -3,8 +3,8 @@ use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DiskHistory, GpuHistory, Lines, Measured, Metric, NetworkHistory, TemperatureHistory,
-    Temperatures, Timestamp, TrafficChart,
+    DiskHistory, GpuHistory, Lines, Measured, Metric, NetworkHistory, SensorHistory, SensorSamples,
+    Timestamp, TrafficChart,
 };
 
 /// What the CPU is. Unlike the rest of [`CpuSnapshot`], it is read only once.
@@ -61,6 +61,9 @@ pub struct CpuSensors {
     /// off.
     pub limit_mhz: Option<f32>,
     pub temperature_celsius: Option<f32>,
+    /// Of the whole chip, with the graphics in it. Also `None` until two samples exist, where it is
+    /// counted as energy.
+    pub power_watts: Option<f32>,
 }
 
 impl CpuSensors {
@@ -95,19 +98,32 @@ pub struct CpuSnapshot {
     pub core_history: Vec<CoreHistory>,
     /// How many entries have ever been added to `history`, including those dropped since.
     pub history_end: u64,
-    pub temperatures: Temperatures,
+    pub temperatures: SensorSamples,
+    /// In watts.
+    pub power: SensorSamples,
 }
 
 impl CpuSnapshot {
-    /// What goes in a [`TemperatureHistory`] for this moment.
+    /// What goes in a [`SensorHistory`] for this moment.
     pub fn measured_temperatures(&self) -> Vec<(Arc<CpuInfo>, f32)> {
         let celsius = self.sensors.temperature_celsius;
         let measured = celsius.map(|celsius| (self.info.clone(), celsius));
         measured.into_iter().collect()
     }
 
-    pub fn set_temperatures(&mut self, history: &TemperatureHistory<CpuInfo>) {
+    pub fn set_temperatures(&mut self, history: &SensorHistory<CpuInfo>) {
         self.temperatures = history.of(&self.info);
+    }
+
+    /// Like [`Self::measured_temperatures`], for the power.
+    pub fn measured_power(&self) -> Vec<(Arc<CpuInfo>, f32)> {
+        let watts = self.sensors.power_watts;
+        let measured = watts.map(|watts| (self.info.clone(), watts));
+        measured.into_iter().collect()
+    }
+
+    pub fn set_power(&mut self, history: &SensorHistory<CpuInfo>) {
+        self.power = history.of(&self.info);
     }
 }
 
@@ -277,9 +293,13 @@ pub struct MemorySnapshot {
     pub compressed: Option<CompressedMemory>,
     /// Also `None` until two samples exist to compute a delta from.
     pub rates: Option<MemoryRates>,
+    /// Of all modules. Few machines measure it. Also `None` until two samples exist.
+    pub power_watts: Option<f32>,
     pub history: Lines<MemoryMetric>,
     /// How many entries have ever been added to `history`, including those dropped since.
     pub history_end: u64,
+    /// In watts.
+    pub power: SensorSamples,
 }
 
 /// What the memory's chart can show. All but [`MemoryMetric::Swap`] and [`MemoryMetric::Waiting`] are
@@ -372,6 +392,16 @@ impl MemorySnapshot {
         Some(known(metrics))
     }
 
+    /// What goes in a [`SensorHistory`] for this moment.
+    pub fn measured_power(&self) -> Vec<(Arc<MemoryInfo>, f32)> {
+        let measured = self.power_watts.map(|watts| (self.info.clone(), watts));
+        measured.into_iter().collect()
+    }
+
+    pub fn set_power(&mut self, history: &SensorHistory<MemoryInfo>) {
+        self.power = history.of(&self.info);
+    }
+
     pub fn swap_used(&self) -> u64 {
         self.swap_total.saturating_sub(self.swap_free)
     }
@@ -443,15 +473,27 @@ impl GpuSnapshot {
         self.history_end = history.end();
     }
 
-    /// What goes in a [`TemperatureHistory`] for this moment.
+    /// What goes in a [`SensorHistory`] for this moment.
     pub fn measured_temperatures(&self) -> Vec<(Arc<GpuInfo>, f32)> {
         let measured = |gpu: &Gpu| Some((gpu.info.clone(), gpu.readings.temperature_celsius?));
         self.gpus.iter().filter_map(measured).collect()
     }
 
-    pub fn set_temperatures(&mut self, history: &TemperatureHistory<GpuInfo>) {
+    pub fn set_temperatures(&mut self, history: &SensorHistory<GpuInfo>) {
         for gpu in &mut self.gpus {
             gpu.temperatures = history.of(&gpu.info);
+        }
+    }
+
+    /// Like [`Self::measured_temperatures`], for the power.
+    pub fn measured_power(&self) -> Vec<(Arc<GpuInfo>, f32)> {
+        let measured = |gpu: &Gpu| Some((gpu.info.clone(), gpu.readings.power_watts?));
+        self.gpus.iter().filter_map(measured).collect()
+    }
+
+    pub fn set_power(&mut self, history: &SensorHistory<GpuInfo>) {
+        for gpu in &mut self.gpus {
+            gpu.power = history.of(&gpu.info);
         }
     }
 }
@@ -465,7 +507,17 @@ pub struct Gpu {
     pub pcie: Option<PcieLinks>,
     pub readings: GpuReadings,
     pub history: Lines<GpuMetric>,
-    pub temperatures: Temperatures,
+    pub temperatures: SensorSamples,
+    /// In watts.
+    pub power: SensorSamples,
+}
+
+impl Gpu {
+    /// Whether its power is that of the whole chip, with the CPU: one that is part of it has no
+    /// sensor of its own.
+    pub fn shares_power(&self) -> bool {
+        self.info.integrated == Some(true)
+    }
 }
 
 /// What a graphics card's chart can show. Settings save it, so rename one only with
@@ -535,6 +587,7 @@ pub struct GpuReadings {
     pub shared: Option<GpuMemory>,
     pub clocks: GpuClocks,
     pub temperature_celsius: Option<f32>,
+    /// See [`Gpu::shares_power`].
     pub power_watts: Option<f32>,
 }
 
@@ -901,13 +954,13 @@ impl SsdSnapshot {
     /// temperature is a command to the disk, so this also lets it rest.
     pub const EVERY: Duration = Duration::from_secs(5);
 
-    /// What goes in a [`TemperatureHistory`] for this moment.
+    /// What goes in a [`SensorHistory`] for this moment.
     pub fn measured_temperatures(&self) -> Vec<(Arc<SsdInfo>, f32)> {
         let measured = |ssd: &Ssd| Some((ssd.info.clone(), ssd.temperature_celsius?));
         self.ssds.iter().filter_map(measured).collect()
     }
 
-    pub fn set_temperatures(&mut self, history: &TemperatureHistory<SsdInfo>) {
+    pub fn set_temperatures(&mut self, history: &SensorHistory<SsdInfo>) {
         for ssd in &mut self.ssds {
             ssd.temperatures = history.of(&ssd.info);
         }
@@ -920,7 +973,7 @@ pub struct Ssd {
     pub info: Arc<SsdInfo>,
     pub temperature_celsius: Option<f32>,
     /// One for every [`SsdSnapshot::EVERY`].
-    pub temperatures: Temperatures,
+    pub temperatures: SensorSamples,
     /// `None` also for one that is not connected through PCIe.
     pub pcie: Option<PcieLinks>,
     pub health: Option<SsdHealth>,
@@ -1173,6 +1226,8 @@ pub struct Battery {
     /// How much it can hold of what it could when it was new, in percent.
     pub health: Option<f32>,
     pub cycles: Option<u32>,
+    /// How fast it is charged or, if the machine runs on it, what the whole machine uses.
+    pub power_watts: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

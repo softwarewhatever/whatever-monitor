@@ -92,6 +92,7 @@ pub fn long(value: f64, unit: Option<&str>) -> String {
         Some("bytes") if value >= 1024. => format::bytes(value as u64).into(),
         Some("bytes") => format!("{} B", format_number(value)),
         Some("%") => format!("{}%", format_number(value)),
+        Some("W") => format::watts(Some(value as f32)).into(),
         Some(unit) => format!("{} {unit}", format_number(value)),
         None => format_number(value),
     }
@@ -156,6 +157,8 @@ mod tests {
         assert_eq!(short(1.5, Some("ms")), "1.5");
         assert_eq!(long(594_820., Some("seconds")), "6 d 21 h");
         assert_eq!(known(None, Some("ms")), "–");
+        assert_eq!(long(28.000001, Some("W")), "28 W");
+        assert_eq!(short(7.5, Some("W")), "7.5");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use gpui::SharedString;
 use jiff::{ZonedDateTime, tz::TimeZone};
 use monitor_core::{
-    CpuInfo, CpuSensors, DiskConnection, DiskInfo, DiskKind, GpuReadings, MemoryInfo, MemoryModule,
+    CpuInfo, CpuSensors, DiskConnection, DiskInfo, DiskKind, Gpu, MemoryInfo, MemoryModule,
     PcieLink, Timestamp, TrafficSpan, VramKind,
 };
 
@@ -68,6 +68,15 @@ pub fn celsius(value: Option<f32>) -> SharedString {
     or_dash(value.map(|value| format!("{value:.0} °C").into()))
 }
 
+/// "28 W" or "4.7 W", or a dash while there is no measurement.
+pub fn watts(value: Option<f32>) -> SharedString {
+    or_dash(value.map(|value| {
+        // 9.95 would round up to "10.0".
+        let decimals = if value < 9.95 { 1 } else { 0 };
+        format!("{value:.decimals$} W").into()
+    }))
+}
+
 /// A dash stands for what was not measured.
 pub fn or_dash(value: Option<SharedString>) -> SharedString {
     value.unwrap_or_else(|| "–".into())
@@ -82,21 +91,24 @@ pub fn gigahertz(mhz: f32) -> SharedString {
     format!("{:.1} GHz", mhz / 1000.).into()
 }
 
-/// "3.7 of 4.7 GHz · 38 °C", without the parts this machine does not report.
+/// "3.7 of 4.7 GHz · 38 °C · 28 W", without the parts this machine does not report.
 pub fn cpu_sensors(sensors: &CpuSensors) -> SharedString {
-    clock_and_temperature(
+    clock_and_sensors(
         sensors.average_mhz(),
         sensors.limit_mhz,
         sensors.temperature_celsius,
+        sensors.power_watts,
     )
 }
 
-/// The same for a graphics card's core.
-pub fn gpu_sensors(readings: &GpuReadings) -> SharedString {
-    clock_and_temperature(
+/// The same for a graphics card's core. Without the power, if it is not only its own.
+pub fn gpu_sensors(gpu: &Gpu) -> SharedString {
+    let readings = &gpu.readings;
+    clock_and_sensors(
         readings.clocks.core_mhz,
         readings.clocks.core_limit_mhz,
         readings.temperature_celsius,
+        readings.power_watts.filter(|_| !gpu.shares_power()),
     )
 }
 
@@ -114,10 +126,11 @@ pub fn vram_speed(mhz: f32, kind: Option<VramKind>, integrated: Option<bool>) ->
     }
 }
 
-fn clock_and_temperature(
+fn clock_and_sensors(
     mhz: Option<f32>,
     limit_mhz: Option<f32>,
     celsius: Option<f32>,
+    watts: Option<f32>,
 ) -> SharedString {
     let clock = mhz.map(|mhz| {
         let ghz = mhz / 1000.;
@@ -127,7 +140,8 @@ fn clock_and_temperature(
         }
     });
     let temperature = celsius.map(|celsius| format!("{celsius:.0} °C"));
-    join([clock, temperature])
+    let power = watts.map(|watts| self::watts(Some(watts)).into());
+    join([clock, temperature, power])
 }
 
 /// "4.0 ×16", or with the speed if no version of PCIe has it.
@@ -317,6 +331,28 @@ mod tests {
     }
 
     #[test]
+    fn small_powers_have_a_decimal() {
+        assert_eq!(watts(Some(0.25)), "0.2 W");
+        assert_eq!(watts(Some(9.96)), "10 W");
+        assert_eq!(watts(Some(142.4)), "142 W");
+        assert_eq!(watts(None), "–");
+    }
+
+    #[test]
+    fn only_a_separate_card_has_power_of_its_own() {
+        let mut gpu = Gpu::default();
+        gpu.readings.temperature_celsius = Some(40.);
+        gpu.readings.power_watts = Some(28.);
+        assert_eq!(gpu_sensors(&gpu), "40 °C · 28 W");
+        gpu.info = monitor_core::GpuInfo {
+            integrated: Some(true),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(gpu_sensors(&gpu), "40 °C");
+    }
+
+    #[test]
     fn does_not_repeat_the_unit() {
         const GIB: u64 = 1 << 30;
         assert_eq!(part_of(12 * GIB, 27 * GIB), "12.0 of 27.0 GiB");
@@ -349,14 +385,15 @@ mod tests {
             ],
             limit_mhz: Some(4673.8),
             temperature_celsius: Some(37.75),
+            power_watts: Some(28.),
         };
         assert_eq!(cpu_info(&info), "Chip · 8 cores, 16 threads");
-        assert_eq!(cpu_sensors(&sensors), "3.7 of 4.7 GHz · 38 °C");
+        assert_eq!(cpu_sensors(&sensors), "3.7 of 4.7 GHz · 38 °C · 28 W");
         info.model = None;
         assert_eq!(sensors.core_mhz(1), Some(4400.));
         sensors.clocks.clear();
         assert_eq!(cpu_info(&info), "8 cores, 16 threads");
-        assert_eq!(cpu_sensors(&sensors), "38 °C");
+        assert_eq!(cpu_sensors(&sensors), "38 °C · 28 W");
     }
 
     #[test]

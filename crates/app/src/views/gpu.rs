@@ -3,7 +3,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use monitor_core::{
-    Gpu, GpuEngines, GpuMetric, GpuReadings, GpuSnapshot, Lines, Temperatures, VideoUsage,
+    Gpu, GpuEngines, GpuMetric, GpuReadings, GpuSnapshot, Lines, SensorSamples, VideoUsage,
 };
 use monitor_design::{ChartStyle, Chip, EmblemState, MetricBar};
 
@@ -11,6 +11,7 @@ use super::{
     chart::{MetricChart, PageChart, Plotted},
     hardware_detail,
     page::{Heading, adaptive, detail_tiles, reading, toggle, toggles},
+    power::{POWER, Power, PowerChart, PowerSource},
     temperature::{TemperatureChart, TemperatureSource},
 };
 use crate::{
@@ -39,6 +40,7 @@ pub struct GpuPage {
     gpus: TopicSubscription<GpuSnapshot>,
     chart: Entity<MetricChart<GpuChart>>,
     temperature: Entity<TemperatureChart<GpuTemperature>>,
+    power: Entity<PowerChart<GpuPower>>,
     bars: Entity<GpuBars>,
     _config: Subscription,
 }
@@ -62,6 +64,7 @@ impl GpuPage {
             gpus: cx.global::<Hub>().clone().subscribe(cx),
             chart: cx.new(MetricChart::new),
             temperature: cx.new(TemperatureChart::new),
+            power: cx.new(PowerChart::new),
             bars: cx.new(|cx| GpuBars::new(config, cx)),
             _config: cx.observe_global::<AppConfig>(|this, cx| {
                 let config = cx.global::<AppConfig>().gpu;
@@ -90,6 +93,9 @@ impl GpuPage {
                     || gpu.readings.temperature_celsius.is_some()
                     || gpu.temperatures.is_known()
             });
+        let has_power = gpu.is_some_and(|gpu| {
+            gpu.asleep || gpu.readings.power_watts.is_some() || gpu.power.is_known()
+        });
         let is_mixed = config.chart.shown && config.mixed;
         let has_own_chart = config.temperature && !is_mixed;
         let bars_height = gpu.map_or(px(0.), |gpu| {
@@ -129,7 +135,7 @@ impl GpuPage {
             .child(Self::tabs(config.tab));
         match config.tab {
             GpuTab::Overview => page
-                .child(Self::toggles(config, has_temperature))
+                .child(Self::toggles(config, has_temperature, has_power))
                 .when(config.chart.shown, |page| {
                     page.child(
                         self.chart
@@ -142,6 +148,10 @@ impl GpuPage {
                         &self.temperature,
                         !config.chart.shown,
                     ))
+                })
+                .when(config.power && has_power, |page| {
+                    let is_alone = !config.chart.shown && !(has_own_chart && has_temperature);
+                    page.child(PowerChart::element(&self.power, is_alone))
                 })
                 .when(bars_height > px(0.), |page| {
                     page.child(self.bars.clone().cached(style().flex_none().h(bars_height)))
@@ -184,9 +194,10 @@ impl GpuPage {
         }))
     }
 
-    fn toggles(config: GpuConfig, has_temperature: bool) -> Div {
+    fn toggles(config: GpuConfig, has_temperature: bool, has_power: bool) -> Div {
         let chart = config.chart;
         let temperature = has_temperature && config.temperature;
+        let power = has_power && config.power;
         toggles(
             [toggle("Chart", chart.shown, |app, on| {
                 app.gpu.chart.shown = on;
@@ -199,7 +210,7 @@ impl GpuPage {
                     toggle("Dots", chart.dots, |app, on| app.gpu.chart.dots = on),
                 ]
                 .into_iter()
-                .filter(|_| chart.shown || temperature),
+                .filter(|_| chart.shown || temperature || power),
             )
             .chain(has_temperature.then(|| {
                 toggle("Temperature", config.temperature, |app, on| {
@@ -210,6 +221,7 @@ impl GpuPage {
                 (chart.shown && temperature)
                     .then(|| toggle("In one chart", config.mixed, |app, on| app.gpu.mixed = on)),
             )
+            .chain(has_power.then(|| toggle(POWER, config.power, |app, on| app.gpu.power = on)))
             .chain([
                 toggle("Engines", config.engines, |app, on| app.gpu.engines = on),
                 toggle("Details", config.details, |app, on| app.gpu.details = on),
@@ -234,7 +246,7 @@ fn summary(gpu: Option<&Gpu>) -> [SharedString; 2] {
     } else if gpu.readings == GpuReadings::default() {
         "Its driver reports nothing that can be shown".into()
     } else {
-        format::gpu_sensors(&gpu.readings)
+        format::gpu_sensors(gpu)
     };
     [gpu.info.name.clone().into(), state]
 }
@@ -327,7 +339,7 @@ impl PageChart for GpuChart {
         &mut app.gpu.chart.style
     }
 
-    fn temperature(gpus: &GpuSnapshot, app: &AppConfig) -> Option<(Temperatures, Option<f32>)> {
+    fn temperature(gpus: &GpuSnapshot, app: &AppConfig) -> Option<(SensorSamples, Option<f32>)> {
         let (_, gpu) = chosen(gpus, app.gpu)?;
         let current = gpu.readings.temperature_celsius;
         let is_known = current.is_some() || gpu.temperatures.is_known();
@@ -376,10 +388,54 @@ impl TemperatureSource for GpuTemperature {
         self.0.clock(cx)
     }
 
-    fn temperatures(&self, cx: &App) -> Option<(Temperatures, Option<f32>)> {
+    fn temperatures(&self, cx: &App) -> Option<(SensorSamples, Option<f32>)> {
         let gpus = self.0.latest(cx)?;
         let (_, gpu) = chosen(&gpus, cx.global::<AppConfig>().gpu)?;
         Some((gpu.temperatures.clone(), gpu.readings.temperature_celsius))
+    }
+}
+
+/// How much power the card chosen uses.
+pub struct GpuPower(TopicSubscription<GpuSnapshot>);
+
+impl PowerSource for GpuPower {
+    const NAME: &'static str = "GpuPower";
+
+    fn new(cx: &mut Context<PowerChart<Self>>) -> Self {
+        Self(cx.global::<Hub>().clone().subscribe(cx))
+    }
+
+    fn config(app: &AppConfig) -> ChartConfig {
+        ChartConfig {
+            style: app.gpu.power_style,
+            ..app.gpu.chart
+        }
+    }
+
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.gpu.power_style
+    }
+
+    fn clock(&self, cx: &App) -> ChartClock {
+        self.0.clock(cx)
+    }
+
+    fn power(&self, cx: &App) -> Option<Power> {
+        let gpus = self.0.latest(cx)?;
+        let (_, gpu) = chosen(&gpus, cx.global::<AppConfig>().gpu)?;
+        Some(Power {
+            samples: gpu.power.clone(),
+            current: gpu.readings.power_watts,
+            label: power_label(gpu),
+        })
+    }
+}
+
+pub fn power_label(gpu: &Gpu) -> &'static str {
+    if gpu.shares_power() {
+        "Power with the CPU"
+    } else {
+        POWER
     }
 }
 
@@ -536,6 +592,7 @@ mod tests {
         click("toggle-Details", cx);
         assert!(cx.debug_bounds("gpu-details").is_none());
         click("toggle-Temperature", cx);
+        click("toggle-Power", cx);
         click("toggle-Chart", cx);
         assert!(cx.debug_bounds("toggle-Grid").is_none(), "of no use now");
 

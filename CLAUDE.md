@@ -89,6 +89,11 @@ The app shows either now or one past moment, and every new feature must support 
   named after the result, such as `LinkSpeedAdapter { speed }.mbps()`. Test it on its own.
 - Keep these adapters free of system calls, so that their tests run on every platform.
 
+**Sensors**
+- A sensor that tells only an instant is not read once per sample: that mostly shows the work of the
+  collectors, which wake up together. Average it, as `Sampler` does (`linux/src/power.rs`), or take the
+  difference of a counter.
+
 ## Adding a page
 
 Each topic has its own page, and the window shows one or two of them (`Layout`).
@@ -106,7 +111,10 @@ Each topic has its own page, and the window shows one or two of them (`Layout`).
    0 to 100: if they are not percentages, `PageChart::values` says what the top is. What is chosen is a
    `Selection` in the page's config. Never write a page's own chart menu.
 5. If it has a temperature, show it apart from the main chart, with a `TemperatureChart`
-   (`app/src/views/temperature.rs`) and a `temperature` setting. Its history is a `TemperatureHistory`.
+   (`app/src/views/temperature.rs`) and a `temperature` setting. Its history is a `SensorHistory`.
+   The same goes for power, with a `PowerChart` (`app/src/views/power.rs`) and a `power` setting. The
+   sensor of an APU is for the whole chip: never show it as the power of its graphics alone
+   (`Gpu::shares_power`), nor add it to that of the CPU.
 6. What is only up or down is never a line: show it with a `StatusChart` (`app/src/views/status.rs`),
    where down looks bad and "not known" is not down. It never shares a chart with other data.
 

@@ -41,6 +41,11 @@ pub enum Reading {
     DiskTemperature {
         disk: String,
     },
+    CpuPower,
+    MemoryPower,
+    GpuPower {
+        card: String,
+    },
     /// What a source measures.
     Source {
         /// Its ID.
@@ -58,6 +63,8 @@ pub enum Reading {
 pub enum Scale {
     Percent,
     Celsius,
+    /// Its top depends on the values.
+    Watts,
     /// Of a source, in the unit that its name ends with. Its top depends on the values.
     Amount {
         unit: Option<&'static str>,
@@ -78,6 +85,7 @@ impl Reading {
             Self::CpuTemperature | Self::GpuTemperature { .. } | Self::DiskTemperature { .. } => {
                 Scale::Celsius
             }
+            Self::CpuPower | Self::MemoryPower | Self::GpuPower { .. } => Scale::Watts,
             Self::Source {
                 metric,
                 rate: false,
@@ -98,11 +106,12 @@ impl Reading {
             index.expect("`Metric::ALL` has every metric")
         }
         let color = match self {
-            Self::Cpu | Self::CpuTemperature => 0,
+            Self::Cpu | Self::CpuTemperature | Self::CpuPower => 0,
+            Self::MemoryPower => 1,
             Self::Core { id } => *id as usize,
             Self::Memory { metric } => 1 + index(*metric),
             Self::Gpu { metric, .. } => 2 + index(*metric),
-            Self::GpuTemperature { .. } => 2,
+            Self::GpuTemperature { .. } | Self::GpuPower { .. } => 2,
             Self::Disk { metric, .. } => 3 + index(*metric),
             Self::DiskTemperature { .. } => 3,
             // Different for most, and the same each time.

@@ -15,6 +15,7 @@ mod memory_hardware;
 mod network;
 mod pci_ids;
 mod pcie;
+mod power;
 mod pressure;
 mod process;
 mod process_control;

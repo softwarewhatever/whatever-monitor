@@ -346,6 +346,11 @@ fn battery(battery: &Battery) -> Part {
         detail: format::join([
             battery.health.map(|health| format!("{health:.0}% health")),
             battery.cycles.map(|cycles| format!("{cycles} cycles")),
+            // A full one that is plugged in has none.
+            battery
+                .power_watts
+                .filter(|watts| *watts > 0.)
+                .map(|watts| format::watts(Some(watts)).into()),
         ]),
         target: None,
         selector: None,

@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use gpui::{App, Context, SharedString};
 use monitor_core::{
     CpuSnapshot, DiskSnapshot, ExternalSourcesSnapshot, GpuSnapshot, MemoryMetric, MemorySnapshot,
-    Recordable, SourceMetric, SourceReading, SsdSnapshot, Temperatures,
+    Recordable, SensorSamples, SourceMetric, SourceReading, SsdSnapshot,
 };
 
 use crate::{
@@ -20,6 +20,7 @@ use crate::{
     views::{
         amount,
         chart::{Measured, Plotted, TEMPERATURE},
+        power::POWER,
         source_chart::{self, Named},
         status,
     },
@@ -243,11 +244,12 @@ impl Machine {
             |topic: fn(&Reading) -> bool| readings.is_none_or(|it| it.iter().any(topic));
         use Reading::*;
         let hub = &self.hub;
-        let cpu = is_needed(|it| matches!(it, Cpu | Core { .. } | CpuTemperature));
+        let cpu = is_needed(|it| matches!(it, Cpu | Core { .. } | CpuTemperature | CpuPower));
         need(&mut self.cpu, cpu, hub, cx);
-        let memory = is_needed(|it| matches!(it, Memory { .. }));
+        let memory = is_needed(|it| matches!(it, Memory { .. } | MemoryPower));
         need(&mut self.memory, memory, hub, cx);
-        let gpus = is_needed(|it| matches!(it, Gpu { .. } | GpuTemperature { .. }));
+        let gpus =
+            is_needed(|it| matches!(it, Gpu { .. } | GpuTemperature { .. } | GpuPower { .. }));
         need(&mut self.gpus, gpus, hub, cx);
         let disks = is_needed(|it| matches!(it, Disk { .. }));
         need(&mut self.disks, disks, hub, cx);
@@ -321,9 +323,9 @@ impl Machine {
             seconds: clock.seconds(1),
             clock,
         };
-        let temperature = |track, temperatures: &Temperatures, clock| {
-            let is_known = temperatures.is_known();
-            is_known.then(|| measured(track, &temperatures.samples, temperatures.end, clock))
+        let sensor = |track, sensor: &SensorSamples, clock| {
+            let is_known = sensor.is_known();
+            is_known.then(|| measured(track, &sensor.samples, sensor.end, clock))
         };
         match reading {
             Reading::Cpu => {
@@ -354,21 +356,34 @@ impl Machine {
             }
             Reading::CpuTemperature => {
                 let (cpu, clock) = snapshot(&self.cpu, charts, cx)?;
-                temperature("cpu temperature", &cpu.temperatures, clock)
+                sensor("cpu temperature", &cpu.temperatures, clock)
             }
             Reading::GpuTemperature { card } => {
                 let (gpus, clock) = snapshot(&self.gpus, charts, cx)?;
                 let gpu = gpus.gpus.iter().find(|gpu| gpu.info.address == *card)?;
-                temperature("gpu temperature", &gpu.temperatures, clock)
+                sensor("gpu temperature", &gpu.temperatures, clock)
             }
             Reading::DiskTemperature { disk } => {
                 let (ssds, clock) = snapshot(&self.ssds, charts, cx)?;
                 let ssd = ssds.ssds.iter().find(|ssd| ssd.info.name == *disk)?;
-                let measured = temperature("ssd", &ssd.temperatures, clock)?;
+                let measured = sensor("ssd", &ssd.temperatures, clock)?;
                 Some(Measured {
                     seconds: clock.seconds(SsdSnapshot::EVERY.as_secs() as usize),
                     ..measured
                 })
+            }
+            Reading::CpuPower => {
+                let (cpu, clock) = snapshot(&self.cpu, charts, cx)?;
+                sensor("cpu power", &cpu.power, clock)
+            }
+            Reading::MemoryPower => {
+                let (memory, clock) = snapshot(&self.memory, charts, cx)?;
+                sensor("memory power", &memory.power, clock)
+            }
+            Reading::GpuPower { card } => {
+                let (gpus, clock) = snapshot(&self.gpus, charts, cx)?;
+                let gpu = gpus.gpus.iter().find(|gpu| gpu.info.address == *card)?;
+                sensor("gpu power", &gpu.power, clock)
             }
             Reading::Source { .. } => {
                 let clock = self.external.as_ref()?.clock(cx);
@@ -387,6 +402,7 @@ impl Machine {
         match reading.scale() {
             Scale::Percent => Some(format::percent(latest(), 0)),
             Scale::Celsius => Some(format::celsius(latest())),
+            Scale::Watts => Some(format::watts(latest())),
             Scale::Status => {
                 let word = |value| if status::is_up(value) { "Up" } else { "Down" };
                 Some(word(latest()?).into())
@@ -431,6 +447,9 @@ pub fn name(machine: Option<&Machine>, reading: &Reading, cx: &App) -> SharedStr
         },
         Reading::Gpu { card, metric } => of(&card_name(card), metric.label()),
         Reading::GpuTemperature { card } => card_name(card).into(),
+        Reading::CpuPower => of("CPU", POWER),
+        Reading::MemoryPower => of("Memory", POWER),
+        Reading::GpuPower { card } => of(&card_name(card), POWER),
         Reading::Disk { disk, metric } => {
             let snapshot = machine.and_then(|machine| machine.disks(cx));
             let names = snapshot.iter().flat_map(|it| &it.disks);
@@ -536,6 +555,7 @@ fn topics(block: &Block) -> SharedString {
             Reading::CpuTemperature
             | Reading::GpuTemperature { .. }
             | Reading::DiskTemperature { .. } => TEMPERATURE,
+            Reading::CpuPower | Reading::MemoryPower | Reading::GpuPower { .. } => POWER,
             Reading::Source { .. } => "",
         };
         let topic = match named(&line.reading, &[]) {
@@ -578,12 +598,13 @@ mod tests {
             Reading::Cpu,
             Reading::Core { id: 1 },
             Reading::CpuTemperature,
+            Reading::CpuPower,
             Reading::Memory { metric },
         ] {
             board.toggle(0, LOCAL_SERVER_ID, reading);
         }
         let title = title(board.block(0).unwrap(), &ServersConfig::default());
-        assert_eq!(title, "CPU · Temperature · Memory");
+        assert_eq!(title, "CPU · Temperature · Power · Memory");
     }
 
     #[test]

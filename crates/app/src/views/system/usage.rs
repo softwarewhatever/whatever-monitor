@@ -176,7 +176,7 @@ fn gpu(gpus: Option<&Arc<GpuSnapshot>>, selected: usize) -> Reading {
         percent: gpu.and_then(|gpu| gpu.readings.usage),
         detail: match gpu {
             Some(gpu) if gpu.asleep => "Asleep".into(),
-            Some(gpu) => format::gpu_sensors(&gpu.readings),
+            Some(gpu) => format::gpu_sensors(gpu),
             None => SharedString::default(),
         },
     }

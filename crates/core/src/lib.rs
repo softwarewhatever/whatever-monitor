@@ -24,7 +24,7 @@ pub use failure::{
 pub use gate::SubscriptionGuard;
 pub use history::{
     CpuHistory, DiskHistory, GpuHistory, History, Lines, Measured, MemoryHistory, Metric,
-    NetworkHistory, TemperatureHistory, Temperatures,
+    NetworkHistory, SensorHistory, SensorSamples,
 };
 pub use long_charts::{ChartSpan, LongCharts};
 pub use record::{Decoder, Encoder, Recordable, Timestamp};

@@ -3,8 +3,8 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use monitor_core::{
-    Disk, DiskActivity, DiskKind, DiskMetric, DiskSnapshot, Lines, Ssd, SsdSnapshot, SsdWarning,
-    Temperatures,
+    Disk, DiskActivity, DiskKind, DiskMetric, DiskSnapshot, Lines, SensorSamples, Ssd, SsdSnapshot,
+    SsdWarning,
 };
 use monitor_design::{ChartStyle, Chip, EmblemState, MetricBar};
 
@@ -415,7 +415,7 @@ impl TemperatureSource for DiskTemperature {
         self.ssds.clock(cx)
     }
 
-    fn temperatures(&self, cx: &App) -> Option<(Temperatures, Option<f32>)> {
+    fn temperatures(&self, cx: &App) -> Option<(SensorSamples, Option<f32>)> {
         let (disks, ssds) = (self.disks.latest(cx)?, self.ssds.latest(cx)?);
         let ssd = ssd_of(chosen(&disks, &cx.global::<AppConfig>().disks)?, &ssds)?;
         Some((ssd.temperatures.clone(), ssd.temperature_celsius))

@@ -30,6 +30,10 @@ impl Attribute {
         }
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Reads from the start again, which gives a fresh value.
     pub(crate) fn text(&self) -> Result<String, FailureCause> {
         let file = self.file.as_ref().map_err(Clone::clone)?;

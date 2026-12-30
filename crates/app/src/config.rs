@@ -284,6 +284,9 @@ pub struct CpuConfig {
     pub temperature_style: ChartStyle,
     /// Shows the temperature in the main chart, with an axis of its own.
     pub mixed: bool,
+    /// Shows a chart of the power it uses.
+    pub power: bool,
+    pub power_style: ChartStyle,
     /// Shows a bar for each core.
     pub core_bars: bool,
     /// Says which cores are in deep sleep, in place of their clock.
@@ -304,6 +307,9 @@ pub struct MemoryConfig {
     pub chart: ChartConfig,
     /// What the chart shows.
     pub metrics: Selection<MemoryMetric>,
+    /// Shows a chart of the power it uses, on the few machines that measure it.
+    pub power: bool,
+    pub power_style: ChartStyle,
     /// Shows the detailed readings, such as faults, swapping and the modules.
     pub advanced: bool,
     pub apps: MemoryAppsConfig,
@@ -368,6 +374,9 @@ pub struct GpuConfig {
     pub temperature_style: ChartStyle,
     /// Shows the temperature in the main chart, with an axis of its own.
     pub mixed: bool,
+    /// Shows a chart of the power it uses, if it has a sensor.
+    pub power: bool,
+    pub power_style: ChartStyle,
     /// Shows a bar for each part of the card, such as 3D and video.
     pub engines: bool,
     /// Shows its connection and what it is.
@@ -625,7 +634,8 @@ pub struct FailuresConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChartConfig {
-    /// The main one. The rest is also for the chart of the temperature.
+    /// The main one. The rest is also for those of the temperature and
+    /// the power.
     pub shown: bool,
     /// Shows lines at round values and moments, with labels.
     pub grid: bool,
@@ -691,6 +701,8 @@ impl Default for AppConfig {
                 temperature: true,
                 temperature_style: ChartStyle::Automatic,
                 mixed: false,
+                power: true,
+                power_style: ChartStyle::Automatic,
                 core_bars: true,
                 sleep: true,
             },
@@ -698,6 +710,8 @@ impl Default for AppConfig {
                 tab: MemoryTab::Overview,
                 chart: ChartConfig::default(),
                 metrics: Selection::only(MemoryMetric::Ram),
+                power: true,
+                power_style: ChartStyle::Automatic,
                 advanced: false,
                 apps: MemoryAppsConfig {
                     small: false,
@@ -714,6 +728,8 @@ impl Default for AppConfig {
                 temperature: true,
                 temperature_style: ChartStyle::Automatic,
                 mixed: false,
+                power: true,
+                power_style: ChartStyle::Automatic,
                 engines: true,
                 details: true,
             },

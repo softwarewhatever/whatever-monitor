@@ -24,19 +24,20 @@ pub type DiskHistory = History<Vec<(Arc<DiskInfo>, Measured<DiskMetric>)>>;
 /// How much went through each network adapter.
 pub type NetworkHistory = History<Vec<(Arc<NetworkAdapterInfo>, NetworkRates)>>;
 
-/// How hot each device was that reported it, by what the device is.
-pub type TemperatureHistory<D> = History<Vec<(Arc<D>, f32)>>;
+/// What a sensor of each device said, such as how hot it was, by what the device is.
+pub type SensorHistory<D> = History<Vec<(Arc<D>, f32)>>;
 
-/// The recent temperatures of one device, in degrees Celsius.
+/// What a sensor of one device said recently: its temperature in degrees Celsius, or its power in
+/// watts.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Temperatures {
+pub struct SensorSamples {
     /// Oldest first, where `None` marks when it was not measured.
     pub samples: Arc<[Option<f32>]>,
     /// How many samples have ever been added, including those dropped since.
     pub end: u64,
 }
 
-impl Temperatures {
+impl SensorSamples {
     /// Whether any of them was measured.
     pub fn is_known(&self) -> bool {
         self.samples.iter().any(Option::is_some)
@@ -206,15 +207,15 @@ impl NetworkHistory {
     }
 }
 
-impl<D: PartialEq> TemperatureHistory<D> {
+impl<D: PartialEq> SensorHistory<D> {
     /// Has gaps while the device reported nothing or was not there. Another one in its place is not
     /// mistaken for it.
-    pub fn of(&self, device: &D) -> Temperatures {
+    pub fn of(&self, device: &D) -> SensorSamples {
         let samples = self.series(|devices| {
-            let (_, celsius) = devices.iter().find(|(info, _)| **info == *device)?;
-            Some(*celsius)
+            let (_, value) = devices.iter().find(|(info, _)| **info == *device)?;
+            Some(*value)
         });
-        Temperatures {
+        SensorSamples {
             samples,
             end: self.end,
         }
@@ -267,7 +268,7 @@ mod tests {
     #[test]
     fn a_device_without_a_temperature_has_gaps() {
         let (a, b) = (Arc::new("a"), Arc::new("b"));
-        let mut history = TemperatureHistory::default();
+        let mut history = SensorHistory::default();
         history.push(vec![(a.clone(), 40.), (b.clone(), 50.)]);
         history.push(vec![(b.clone(), 51.)]);
         assert_eq!(*history.of(&a).samples, [Some(40.), None]);

@@ -1,12 +1,13 @@
 use std::time::{Duration, Instant};
 
 use monitor_core::{
-    Cadence, Collector, CoreUsage, CpuHistory, CpuInfo, CpuSnapshot, CpuUsage, Failure, FailureLog,
-    LoadFailure, Step, TemperatureHistory, Temperatures,
+    Cadence, Collector, CoreUsage, CpuHistory, CpuInfo, CpuSensors, CpuSnapshot, CpuUsage, Failure,
+    FailureLog, LoadFailure, SensorHistory, SensorSamples, Step,
 };
 
 use crate::{
     hardware::Hardware,
+    power::CpuPower,
     sleep::{DeepSleepAdapter, LightSleep},
     stat::{self, SystemTimes},
 };
@@ -26,7 +27,11 @@ pub struct CpuCollector {
     previous: Option<Counters>,
     usage: Option<CpuUsage>,
     history: CpuHistory,
-    temperatures: TemperatureHistory<CpuInfo>,
+    temperatures: SensorHistory<CpuInfo>,
+    /// Also opened on the first sample.
+    power_meter: Option<CpuPower>,
+    power_watts: Option<f32>,
+    power: SensorHistory<CpuInfo>,
     failures: FailureLog,
 }
 
@@ -38,7 +43,10 @@ impl CpuCollector {
             previous: None,
             usage: None,
             history: CpuHistory::default(),
-            temperatures: TemperatureHistory::default(),
+            temperatures: SensorHistory::default(),
+            power_meter: None,
+            power_watts: None,
+            power: SensorHistory::default(),
             failures: FailureLog::default(),
         }
     }
@@ -66,22 +74,31 @@ impl CpuCollector {
         let hardware = self.hardware.get_or_insert_with(Hardware::discover);
         let mut snapshot = CpuSnapshot {
             info: hardware.info.clone(),
-            sensors: hardware.read_sensors(&mut self.failures),
+            sensors: CpuSensors {
+                power_watts: self.power_watts,
+                ..hardware.read_sensors(&mut self.failures)
+            },
             usage: self.usage.clone(),
             history: self.history.total(),
             core_history: self.history.cores(),
             history_end: self.history.end(),
-            temperatures: Temperatures::default(),
+            temperatures: SensorSamples::default(),
+            power: SensorSamples::default(),
         };
         match step {
             Step::TooSoon => {}
             // Together with the usage, so that their charts line up.
             Step::Delta if snapshot.usage.is_some() => {
                 self.temperatures.push(snapshot.measured_temperatures());
+                self.power.push(snapshot.measured_power());
             }
-            Step::Baseline | Step::Delta => self.temperatures.mark_gap(),
+            Step::Baseline | Step::Delta => {
+                self.temperatures.mark_gap();
+                self.power.mark_gap();
+            }
         }
         snapshot.set_temperatures(&self.temperatures);
+        snapshot.set_power(&self.power);
         snapshot
     }
 }
@@ -111,8 +128,11 @@ impl Collector for CpuCollector {
     }
 
     fn collect(&mut self) -> CpuSnapshot {
-        let step = self.cadence.step(Instant::now());
+        let now = Instant::now();
+        let step = self.cadence.step(now);
         self.failures.clear();
+        let power = self.power_meter.get_or_insert_with(CpuPower::open);
+        self.power_watts = power.sample(step, now, &mut self.failures);
         // Before the times are read, since those of the idle states must follow at once.
         let hardware = self.hardware.get_or_insert_with(Hardware::discover);
         let times = self.failures.load("Usage", stat::PATH, stat::read());
@@ -268,6 +288,7 @@ mod tests {
             (Step::Delta, 400),
         ];
         for (step, idle) in steps {
+            cpu.power_watts = Some(idle as f32);
             cpu.sample(step, times(0, idle));
         }
         let last = cpu.sample(Step::TooSoon, times(0, 400));
@@ -277,6 +298,8 @@ mod tests {
         assert_eq!(last.temperatures.end, last.history_end);
         assert_eq!(last.temperatures.samples[1], None, "the pause");
         assert_eq!(last.temperatures.samples[3], None, "no tick");
+        let power = [Some(100.), None, Some(300.), None, Some(400.)];
+        assert_eq!(*last.power.samples, power);
     }
 
     #[test]
@@ -288,5 +311,19 @@ mod tests {
         assert_eq!(second.usage, first.usage);
         assert_eq!(second.history_end, first.history_end);
         assert!(Arc::ptr_eq(&second.info, &first.info), "read only once");
+    }
+
+    /// Run it with `--ignored --nocapture` to see what this machine reports, and how long it takes.
+    #[test]
+    #[ignore = "depends on the machine"]
+    fn shows_this_machine() {
+        let mut collector = CpuCollector::new();
+        for _ in 0..4 {
+            let start = Instant::now();
+            let CpuSnapshot { sensors, power, .. } = collector.collect();
+            println!("{:?}: {sensors:?} {power:?}", start.elapsed());
+            println!("{:#?}", collector.load_failures());
+            std::thread::sleep(collector.interval());
+        }
     }
 }

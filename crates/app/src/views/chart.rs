@@ -4,7 +4,7 @@ use gpui::{
     App, Context, Div, Hsla, IntoElement, Pixels, Render, SharedString, Size, Subscription, Window,
     div, prelude::*, px,
 };
-use monitor_core::{CpuHistory, Lines, Metric, Recordable, Temperatures, Timestamp};
+use monitor_core::{CpuHistory, Lines, Metric, Recordable, SensorSamples, Timestamp};
 use monitor_design::{
     ChartClass, ChartStyle, Choice, ClickMenu, Grid, Icon, Series, Sparkline, TabularNumbers,
     Theme, Track, TypeScaleExt, corner, series_color, type_scale,
@@ -233,7 +233,7 @@ pub trait PageChart: 'static {
 
     /// The temperature of the same thing, if it can be in this chart too: its history and the latest
     /// one.
-    fn temperature(_: &Self::Snapshot, _: &AppConfig) -> Option<(Temperatures, Option<f32>)> {
+    fn temperature(_: &Self::Snapshot, _: &AppConfig) -> Option<(SensorSamples, Option<f32>)> {
         None
     }
 
@@ -396,7 +396,7 @@ pub fn temperature_color(used: impl Iterator<Item = usize>, cx: &App) -> Hsla {
     series_color(free.unwrap_or(1), cx)
 }
 
-pub fn temperature_beside(temperatures: &Temperatures, color: Hsla) -> Series {
+pub fn temperature_beside(temperatures: &SensorSamples, color: Hsla) -> Series {
     Series::line(temperatures.samples.clone(), color)
         .named(TEMPERATURE, |value| ValueAxis::CELSIUS.reading(value))
         .beside()

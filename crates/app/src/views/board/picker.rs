@@ -17,7 +17,7 @@ use crate::{
     config::AppConfig,
     servers::{Reach, ServerManager},
     time_machine::TimeMachine,
-    views::{chart::Plotted, source_chart::Named},
+    views::{chart::Plotted, power::POWER, source_chart::Named},
 };
 
 /// Offers everything a block can show, of every machine, where the block was clicked. It stays open,
@@ -71,17 +71,25 @@ impl Filter {
 enum Kind {
     Usage,
     Temperature,
+    Power,
     Status,
     Metric,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Usage, Self::Temperature, Self::Status, Self::Metric];
+    const ALL: [Self; 5] = [
+        Self::Usage,
+        Self::Temperature,
+        Self::Power,
+        Self::Status,
+        Self::Metric,
+    ];
 
     fn of(reading: &Reading) -> Self {
         match reading.scale() {
             Scale::Percent => Self::Usage,
             Scale::Celsius => Self::Temperature,
+            Scale::Watts => Self::Power,
             Scale::Status => Self::Status,
             Scale::Amount { .. } => Self::Metric,
         }
@@ -91,6 +99,7 @@ impl Kind {
         match self {
             Self::Usage => "Usage",
             Self::Temperature => "Temperature",
+            Self::Power => POWER,
             Self::Status => "Up or down",
             Self::Metric => "Source metrics",
         }
@@ -355,16 +364,23 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
     };
     let mut sections = Vec::new();
     let mut temperatures = Vec::new();
+    let mut powers = Vec::new();
     if let Some(cpu) = machine.cpu(cx) {
         sections.push(section("CPU".into(), vec![(Reading::Cpu, "Usage".into())]));
         if cpu.temperatures.is_known() {
             temperatures.push((Reading::CpuTemperature, "CPU".into()));
+        }
+        if cpu.power.is_known() {
+            powers.push((Reading::CpuPower, "CPU".into()));
         }
     }
     if let Some(memory) = machine.memory(cx) {
         let metrics = known(|metric| memory.history.get(metric).is_some());
         let readings = metrics.map(|metric| (Reading::Memory { metric }, metric.label().into()));
         sections.push(section("Memory".into(), readings.collect()));
+        if memory.power.is_known() {
+            powers.push((Reading::MemoryPower, "Memory".into()));
+        }
     }
     if let Some(gpus) = machine.gpus(cx) {
         for gpu in &gpus.gpus {
@@ -377,7 +393,13 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
             });
             sections.push(section(name.clone(), readings.collect()));
             if gpu.temperatures.is_known() {
-                temperatures.push((Reading::GpuTemperature { card: card.clone() }, name));
+                temperatures.push((Reading::GpuTemperature { card: card.clone() }, name.clone()));
+            }
+            // It would be that of the CPU again.
+            let has_cpu = powers.iter().any(|(it, _)| *it == Reading::CpuPower);
+            let is_listed = gpu.shares_power() && has_cpu;
+            if gpu.power.is_known() && !is_listed {
+                powers.push((Reading::GpuPower { card: card.clone() }, name));
             }
         }
     }
@@ -407,6 +429,7 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
         temperatures.extend(readings);
     }
     sections.push(section("Temperature".into(), temperatures));
+    sections.push(section(POWER.into(), powers));
 
     let external = machine.external(cx);
     for source in external.iter().flat_map(|it| &it.sources) {
