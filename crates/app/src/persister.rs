@@ -209,6 +209,7 @@ mod tests {
             SystemTab, TimeSpan,
         },
         layout::{Layout, Page},
+        omarchy,
         views::{
             RootView,
             testing::{click, fake_app},
@@ -226,6 +227,7 @@ mod tests {
         appearance.contrast = -30;
         appearance.typeface = Typeface::Roboto;
         appearance.reduced_motion = true;
+        appearance.omarchy = Some(omarchy::testing::palette("#1a1b26"));
         appearance.set_seed(rgb(0x0102fe).into());
         let mut layout = Layout::default();
         layout.show_alone(Page::Processes);
