@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use monitor_core::{
     Cadence, Collector, Failure, FailureCause, FailureLog, GpuHistory, GpuInfo, GpuSnapshot,
-    LoadFailure, Step, TemperatureHistory,
+    LoadFailure, SensorHistory, Step,
 };
 
 use card::Card;
@@ -29,7 +29,8 @@ pub struct GpuCollector {
     clients: Clients,
     engines: EngineMeter,
     history: GpuHistory,
-    temperatures: TemperatureHistory<GpuInfo>,
+    temperatures: SensorHistory<GpuInfo>,
+    power: SensorHistory<GpuInfo>,
     /// Of what is read only once.
     lasting_failures: FailureLog,
     failures: FailureLog,
@@ -43,7 +44,8 @@ impl GpuCollector {
             clients: Clients::new("/proc"),
             engines: EngineMeter::default(),
             history: GpuHistory::default(),
-            temperatures: TemperatureHistory::default(),
+            temperatures: SensorHistory::default(),
+            power: SensorHistory::default(),
             lasting_failures: FailureLog::default(),
             failures: FailureLog::default(),
         }
@@ -55,14 +57,17 @@ impl GpuCollector {
             Step::Baseline => {
                 self.history.mark_gap();
                 self.temperatures.mark_gap();
+                self.power.mark_gap();
             }
             Step::Delta => {
                 self.history.push(snapshot.measured());
                 self.temperatures.push(snapshot.measured_temperatures());
+                self.power.push(snapshot.measured_power());
             }
         }
         snapshot.set_history(&self.history);
         snapshot.set_temperatures(&self.temperatures);
+        snapshot.set_power(&self.power);
         snapshot
     }
 }
@@ -130,6 +135,7 @@ mod tests {
                 readings: GpuReadings {
                     usage,
                     temperature_celsius: usage,
+                    power_watts: usage,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -148,6 +154,7 @@ mod tests {
         assert_eq!(last.history_end, 4);
         assert_eq!(last.gpus[0].temperatures.samples, *usage);
         assert_eq!(last.gpus[0].temperatures.end, 4);
+        assert_eq!(last.gpus[0].power, last.gpus[0].temperatures);
     }
 
     /// Run it with `--ignored --nocapture` to see what this machine reports, and how long it takes.

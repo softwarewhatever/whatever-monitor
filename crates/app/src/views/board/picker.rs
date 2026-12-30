@@ -6,8 +6,8 @@ use gpui::{
 };
 use monitor_core::{Metric, MetricKind};
 use monitor_design::{
-    Chip, Icon, IconButton, LAPTOP_ICON, Popover, TextField, TextFieldEvent, Theme, TypeScaleExt,
-    context_menu, corner, font_family, series_color, type_scale,
+    ChartClass, Chip, Icon, IconButton, LAPTOP_ICON, Popover, TextField, TextFieldEvent, Theme,
+    TypeScaleExt, context_menu, corner, font_family, series_color, style_choice, type_scale,
 };
 
 use super::sources::{Machine, Sources, machine_name, name, title};
@@ -17,7 +17,7 @@ use crate::{
     config::AppConfig,
     servers::{Reach, ServerManager},
     time_machine::TimeMachine,
-    views::{chart::Plotted, source_chart::Named},
+    views::{chart::Plotted, power::POWER, source_chart::Named},
 };
 
 /// Offers everything a block can show, of every machine, where the block was clicked. It stays open,
@@ -71,17 +71,25 @@ impl Filter {
 enum Kind {
     Usage,
     Temperature,
+    Power,
     Status,
     Metric,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Usage, Self::Temperature, Self::Status, Self::Metric];
+    const ALL: [Self; 5] = [
+        Self::Usage,
+        Self::Temperature,
+        Self::Power,
+        Self::Status,
+        Self::Metric,
+    ];
 
     fn of(reading: &Reading) -> Self {
         match reading.scale() {
             Scale::Percent => Self::Usage,
-            Scale::Celsius | Scale::DiskCelsius => Self::Temperature,
+            Scale::Celsius => Self::Temperature,
+            Scale::Watts => Self::Power,
             Scale::Status => Self::Status,
             Scale::Amount { .. } => Self::Metric,
         }
@@ -91,6 +99,7 @@ impl Kind {
         match self {
             Self::Usage => "Usage",
             Self::Temperature => "Temperature",
+            Self::Power => POWER,
             Self::Status => "Up or down",
             Self::Metric => "Source metrics",
         }
@@ -355,16 +364,23 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
     };
     let mut sections = Vec::new();
     let mut temperatures = Vec::new();
+    let mut powers = Vec::new();
     if let Some(cpu) = machine.cpu(cx) {
         sections.push(section("CPU".into(), vec![(Reading::Cpu, "Usage".into())]));
         if cpu.temperatures.is_known() {
             temperatures.push((Reading::CpuTemperature, "CPU".into()));
+        }
+        if cpu.power.is_known() {
+            powers.push((Reading::CpuPower, "CPU".into()));
         }
     }
     if let Some(memory) = machine.memory(cx) {
         let metrics = known(|metric| memory.history.get(metric).is_some());
         let readings = metrics.map(|metric| (Reading::Memory { metric }, metric.label().into()));
         sections.push(section("Memory".into(), readings.collect()));
+        if memory.power.is_known() {
+            powers.push((Reading::MemoryPower, "Memory".into()));
+        }
     }
     if let Some(gpus) = machine.gpus(cx) {
         for gpu in &gpus.gpus {
@@ -377,7 +393,13 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
             });
             sections.push(section(name.clone(), readings.collect()));
             if gpu.temperatures.is_known() {
-                temperatures.push((Reading::GpuTemperature { card: card.clone() }, name));
+                temperatures.push((Reading::GpuTemperature { card: card.clone() }, name.clone()));
+            }
+            // It would be that of the CPU again.
+            let has_cpu = powers.iter().any(|(it, _)| *it == Reading::CpuPower);
+            let is_listed = gpu.shares_power() && has_cpu;
+            if gpu.power.is_known() && !is_listed {
+                powers.push((Reading::GpuPower { card: card.clone() }, name));
             }
         }
     }
@@ -397,10 +419,6 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
         });
         sections.push(section(model(name), readings.collect()));
     }
-    sections.push(explained(
-        "In °C, so it takes the place of percentages",
-        section("Temperature".into(), temperatures),
-    ));
     if let Some(ssds) = machine.ssds(cx) {
         let measured = ssds.ssds.iter().filter(|ssd| ssd.temperatures.is_known());
         let readings = measured.map(|ssd| {
@@ -408,11 +426,10 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
             let label = model(&disk);
             (Reading::DiskTemperature { disk }, label)
         });
-        sections.push(explained(
-            "Over minutes, so it is in a chart without the others",
-            section("Temperature of disks".into(), readings.collect()),
-        ));
+        temperatures.extend(readings);
     }
+    sections.push(section("Temperature".into(), temperatures));
+    sections.push(section(POWER.into(), powers));
 
     let external = machine.external(cx);
     for source in external.iter().flat_map(|it| &it.sources) {
@@ -436,10 +453,7 @@ fn sections(id: &str, machine: &Machine, cx: &App) -> Vec<Section> {
             "Up or down, so it has a chart of its own",
             section(format!("{} · Status", source.name).into(), statuses),
         ));
-        sections.push(explained(
-            "Only what has the same unit can share a chart",
-            section(source.name.clone().into(), amounts),
-        ));
+        sections.push(section(source.name.clone().into(), amounts));
     }
 
     // Last, since there may be dozens.
@@ -463,7 +477,7 @@ fn known<M: Metric>(is_known: impl Fn(M) -> bool) -> impl Iterator<Item = M> {
 
 /// What a line looks like in its block.
 fn line_color(block: &Block, line: &Line, cx: &App) -> Hsla {
-    if block.lines().len() == 1 || block.scale() == Some(Scale::Status) {
+    if block.lines().len() == 1 || block.is_status() {
         Theme::of(cx).primary
     } else {
         series_color(line.color, cx)
@@ -509,7 +523,7 @@ fn selector(prefix: &str, line: &Line, sources: &Sources, cx: &App) -> String {
 fn full_name(line: &Line, sources: &Sources, cx: &App) -> String {
     let name = sources.name(line, cx);
     match line.reading.scale() {
-        Scale::Celsius | Scale::DiskCelsius => format!("{name} temperature"),
+        Scale::Celsius => format!("{name} temperature"),
         _ => name.to_string(),
     }
 }
@@ -586,6 +600,14 @@ impl ReadingPicker {
         } else {
             "Combine as many as you want".into()
         };
+        let id = block.id();
+        let class = match block.is_status() {
+            true => ChartClass::Status,
+            false => ChartClass::Values,
+        };
+        let style = style_choice(class, block.style(), cx, move |style, cx| {
+            AppConfig::update(cx, |app| app.board.set_style(id, style));
+        });
         let kinds = Kind::ALL.map(|kind| {
             let is_on = open.filter.kind == Some(kind);
             let label = kind.label();
@@ -610,7 +632,9 @@ impl ReadingPicker {
                             .text_color(Theme::of(cx).on_surface)
                             .child("What this block shows"),
                     )
-                    .child(quiet(hint, cx)),
+                    .child(quiet(hint, cx))
+                    // Always here, so that nothing moves with the first thing chosen.
+                    .child(style.pt_1()),
             )
             .child(self.search.clone())
             .child(div().flex().flex_wrap().gap_2().children(kinds))

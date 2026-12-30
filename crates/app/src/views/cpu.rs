@@ -1,24 +1,27 @@
 use gpui::{
-    AnyElement, App, Context, Div, Entity, IntoElement, Pixels, Render, SharedString, Size,
-    StyleRefinement, Subscription, Window, div, prelude::*, px,
+    App, Context, Div, Entity, IntoElement, Pixels, Render, SharedString, Size, StyleRefinement,
+    Subscription, Window, div, prelude::*, px,
 };
-use monitor_core::{CoreUsage, CpuSensors, CpuSnapshot, Temperatures};
+use monitor_core::{CoreUsage, CpuSensors, CpuSnapshot, SensorSamples};
 use monitor_design::{
-    Choice, ClickMenu, EmblemState, MetricBar, Series, TabularNumbers, Theme, TypeScaleExt,
-    type_scale,
+    ChartClass, ChartStyle, Choice, ClickMenu, EmblemState, MetricBar, Series, TabularNumbers,
+    Theme, TypeScaleExt, type_scale,
 };
 
 use super::{
-    chart::{Axes, MIN_CHART_HEIGHT, history_chart, small_history_chart},
+    chart::{
+        Axes, Beside, Legend, MIN_CHART_HEIGHT, ValueAxis, history_chart, small_history_chart,
+    },
     hardware_detail,
     page::{Heading, adaptive, reading, toggle, toggles},
+    power::{POWER, Power, PowerChart, PowerSource},
     sidebar::Summary,
     temperature::{TemperatureChart, TemperatureSource},
 };
 use crate::{
-    config::{AppConfig, ChartConfig, CpuChartMode, CpuConfig, CpuTab},
+    config::{AppConfig, ChartConfig, CpuChartMode, CpuConfig, CpuTab, Sensor},
     format,
-    hub::{Hub, TopicSubscription},
+    hub::{ChartClock, Hub, TopicSubscription},
     layout::Page,
 };
 
@@ -42,6 +45,7 @@ pub struct CpuPage {
     total: Entity<CpuTotal>,
     chart: Entity<CpuChart>,
     temperature: Entity<TemperatureChart<CpuTemperature>>,
+    power: Entity<PowerChart<CpuPower>>,
     cores: Entity<CoreBars>,
     _config: Subscription,
 }
@@ -55,6 +59,7 @@ impl CpuPage {
             total: cx.new(CpuTotal::new),
             chart: cx.new(|cx| CpuChart::new(config, cx)),
             temperature: cx.new(TemperatureChart::new),
+            power: cx.new(PowerChart::new),
             cores: cx.new(|cx| CoreBars::new(config, cx)),
             _config: cx.observe_global::<AppConfig>(|this, cx| {
                 let config = cx.global::<AppConfig>().cpu;
@@ -77,6 +82,9 @@ impl CpuPage {
         let has_temperature = snapshot.as_ref().is_none_or(|cpu| {
             cpu.sensors.temperature_celsius.is_some() || cpu.temperatures.is_known()
         });
+        let has_power = snapshot
+            .as_ref()
+            .is_some_and(|cpu| cpu.sensors.power_watts.is_some() || cpu.power.is_known());
         let has_sleep = usage.is_none_or(|usage| {
             let mut cores = usage.cores.iter();
             cores.any(|core| core.asleep.is_some())
@@ -87,8 +95,15 @@ impl CpuPage {
                 let count = snapshot.as_ref().map_or(0, |cpu| cpu.core_history.len());
                 CoreCharts::min_height(count, size.width).max(MIN_CHART_HEIGHT)
             }
+            CpuChartMode::Overall | CpuChartMode::PerCore if beside(config).is_some() => {
+                MIN_CHART_HEIGHT + Legend::height(2, size.width) + Legend::GAP
+            }
             CpuChartMode::Overall | CpuChartMode::PerCore => MIN_CHART_HEIGHT,
         };
+        let beside = beside(config).filter(|_| config.chart.shown);
+        let own_temperature =
+            has_temperature && config.temperature && beside != Some(Sensor::Temperature);
+        let own_power = has_power && config.power && beside != Some(Sensor::Power);
         let style = || StyleRefinement::default().w_full();
 
         let page = div()
@@ -129,7 +144,7 @@ impl CpuPage {
             .child(Self::tabs(config.tab));
         match config.tab {
             CpuTab::Overview => page
-                .child(Self::toggles(config, has_temperature, has_sleep))
+                .child(Self::toggles(config, has_temperature, has_power, has_sleep))
                 .when(config.chart.shown, |page| {
                     page.child(
                         self.chart
@@ -137,11 +152,15 @@ impl CpuPage {
                             .cached(style().flex_1().min_h(chart_height)),
                     )
                 })
-                .when(config.temperature && has_temperature, |page| {
+                .when(own_temperature, |page| {
                     page.child(TemperatureChart::element(
                         &self.temperature,
                         !config.chart.shown,
                     ))
+                })
+                .when(own_power, |page| {
+                    let is_alone = !config.chart.shown && !own_temperature;
+                    page.child(PowerChart::element(&self.power, is_alone))
                 })
                 .when(config.core_bars, |page| {
                     page.child(
@@ -173,9 +192,15 @@ impl CpuPage {
         )
     }
 
-    fn toggles(config: CpuConfig, has_temperature: bool, has_sleep: bool) -> impl IntoElement {
+    fn toggles(
+        config: CpuConfig,
+        has_temperature: bool,
+        has_power: bool,
+        has_sleep: bool,
+    ) -> impl IntoElement {
         let chart = config.chart;
         let temperature = has_temperature && config.temperature;
+        let power = has_power && config.power;
         let per_core = config.mode != CpuChartMode::Overall;
         let separate = config.mode == CpuChartMode::CoreCharts;
         // Each with whether it changes anything as things are.
@@ -205,11 +230,11 @@ impl CpuPage {
                 }),
             ),
             (
-                chart.shown || temperature,
+                chart.shown || temperature || power,
                 toggle("Grid", chart.grid, |app, on| app.cpu.chart.grid = on),
             ),
             (
-                (chart.shown && !separate) || temperature,
+                (chart.shown && !separate) || temperature || power,
                 toggle("Dots", chart.dots, |app, on| app.cpu.chart.dots = on),
             ),
             (
@@ -217,6 +242,27 @@ impl CpuPage {
                 toggle("Temperature", config.temperature, |app, on| {
                     app.cpu.temperature = on;
                 }),
+            ),
+            (
+                has_power,
+                toggle(POWER, config.power, |app, on| app.cpu.power = on),
+            ),
+            // These two take turns, since there is one more axis.
+            (
+                chart.shown && !separate && temperature,
+                toggle(
+                    "Temperature in chart",
+                    config.beside() == Some(Sensor::Temperature),
+                    |app, on| app.cpu.set_beside(Sensor::Temperature, on),
+                ),
+            ),
+            (
+                chart.shown && !separate && power,
+                toggle(
+                    "Power in chart",
+                    config.beside() == Some(Sensor::Power),
+                    |app, on| app.cpu.set_beside(Sensor::Power, on),
+                ),
             ),
             (
                 true,
@@ -244,8 +290,9 @@ impl Render for CpuPage {
 }
 
 /// What the sidebar shows: the whole CPU, even if the page shows each core.
-pub fn summary(cpu: &CpuSnapshot, _: &AppConfig) -> Summary {
+pub fn summary(cpu: &CpuSnapshot, app: &AppConfig) -> Summary {
     Summary {
+        style: app.cpu.chart.style,
         lines: vec![(cpu.history.clone(), 0)],
         end: cpu.history_end,
         reading: format::percent(cpu.usage.as_ref().map(|usage| usage.total), 0),
@@ -262,12 +309,57 @@ impl TemperatureSource for CpuTemperature {
     }
 
     fn config(app: &AppConfig) -> ChartConfig {
-        app.cpu.chart
+        ChartConfig {
+            style: app.cpu.temperature_style,
+            ..app.cpu.chart
+        }
     }
 
-    fn temperatures(&self, cx: &App) -> Option<(Temperatures, Option<f32>)> {
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.cpu.temperature_style
+    }
+
+    fn clock(&self, cx: &App) -> ChartClock {
+        self.0.clock(cx)
+    }
+
+    fn temperatures(&self, cx: &App) -> Option<(SensorSamples, Option<f32>)> {
         let cpu = self.0.latest(cx)?;
         Some((cpu.temperatures.clone(), cpu.sensors.temperature_celsius))
+    }
+}
+
+pub struct CpuPower(TopicSubscription<CpuSnapshot>);
+
+impl PowerSource for CpuPower {
+    const NAME: &'static str = "CpuPower";
+
+    fn new(cx: &mut Context<PowerChart<Self>>) -> Self {
+        Self(cx.global::<Hub>().clone().subscribe(cx))
+    }
+
+    fn config(app: &AppConfig) -> ChartConfig {
+        ChartConfig {
+            style: app.cpu.power_style,
+            ..app.cpu.chart
+        }
+    }
+
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.cpu.power_style
+    }
+
+    fn clock(&self, cx: &App) -> ChartClock {
+        self.0.clock(cx)
+    }
+
+    fn power(&self, cx: &App) -> Option<Power> {
+        let cpu = self.0.latest(cx)?;
+        Some(Power {
+            samples: cpu.power.clone(),
+            current: cpu.sensors.power_watts,
+            label: POWER,
+        })
     }
 }
 
@@ -328,6 +420,12 @@ impl Render for CpuChart {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         super::testing::count_render("CpuChart");
+        adaptive(cx, Self::content)
+    }
+}
+
+impl CpuChart {
+    fn content(&mut self, size: Size<Pixels>, cx: &mut Context<Self>) -> ClickMenu {
         let current = self.config.mode;
         let choices = [
             ("Overall", CpuChartMode::Overall),
@@ -339,38 +437,126 @@ impl Render for CpuChart {
                 AppConfig::update(cx, |app| app.cpu.mode = mode);
             })
         });
-        ClickMenu::new("CpuChart", self.chart(cx), choices)
+        let is_group = current == CpuChartMode::PerCore;
+        let (class, style) = if is_group {
+            (ChartClass::Group, self.config.core_style)
+        } else {
+            (ChartClass::Values, self.config.chart.style)
+        };
+        let style = class.resolve(style);
+        let snapshot = self.cpu.latest(cx);
+        let beside = beside(self.config);
+        let color = Beside::color([].into_iter(), cx);
+        let sensors = snapshot
+            .as_deref()
+            .filter(|_| current != CpuChartMode::CoreCharts)
+            .map(sensors);
+        let sensors = sensors.into_iter().flatten().filter(Beside::is_known);
+        let sensors = sensors.map(|it| {
+            let is_shown = Some(it.sensor) == beside;
+            it.choice(is_shown, color, |app, sensor, on| {
+                app.cpu.set_beside(sensor, on);
+            })
+        });
+        ClickMenu::new(
+            "CpuChart",
+            self.chart(style, size, cx),
+            choices.into_iter().chain(sensors),
+        )
+        .styles(class, style, move |style, cx| {
+            AppConfig::update(cx, |app| {
+                if is_group {
+                    app.cpu.core_style = style;
+                } else {
+                    app.cpu.chart.style = style;
+                }
+            });
+        })
     }
 }
 
+/// What is in the main chart too. There is no place for it in those of each core.
+fn beside(config: CpuConfig) -> Option<Sensor> {
+    let is_one_chart = config.mode != CpuChartMode::CoreCharts;
+    config.beside().filter(|_| is_one_chart)
+}
+
+/// What can be.
+fn sensors(cpu: &CpuSnapshot) -> [Beside; 2] {
+    let CpuSensors {
+        temperature_celsius,
+        power_watts,
+        ..
+    } = cpu.sensors;
+    [
+        Beside::temperature(&cpu.temperatures, temperature_celsius),
+        Beside::power(POWER, &cpu.power, power_watts),
+    ]
+}
+
+/// How the usage is written under the pointer.
+fn named(series: Series, name: impl Into<SharedString>) -> Series {
+    series.named(name, |value| ValueAxis::PERCENT.reading(value))
+}
+
 impl CpuChart {
-    fn chart(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn chart(&mut self, style: ChartStyle, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
         let color = Theme::of(cx).primary;
         let snapshot = self.cpu.latest(cx);
         let snapshot = snapshot.as_ref();
         let config = self.config.chart;
         let series = match self.config.mode {
             CpuChartMode::Overall => {
-                snapshot.map(|cpu| vec![Series::area(cpu.history.clone(), color)])
+                snapshot.map(|cpu| vec![named(Series::area(cpu.history.clone(), color), "Usage")])
             }
             // One color for all: there are more cores than colors anyone can tell apart, and the
             // bars below already identify each core.
             CpuChartMode::PerCore => snapshot.map(|cpu| {
                 cpu.core_history
                     .iter()
-                    .map(|core| Series::faint(core.samples.clone(), color))
+                    .map(|core| {
+                        let series = Series::faint(core.samples.clone(), color);
+                        named(series, format!("Core {}", core.id))
+                    })
                     .collect()
             }),
             CpuChartMode::CoreCharts => {
                 if snapshot.is_some_and(|cpu| !cpu.core_history.is_empty()) {
-                    return adaptive(cx, CoreCharts::content).into_any_element();
+                    return CoreCharts::content(self, size, cx);
                 }
                 None
             }
         };
         let end = snapshot.map_or(0, |cpu| cpu.history_end);
-        let series = series.map(|series| (series, end));
-        history_chart(series, None, config, Axes::PERCENT, cx).into_any_element()
+        let chosen = beside(self.config);
+        let beside = snapshot.and_then(|cpu| {
+            let mut sensors = sensors(cpu).into_iter();
+            sensors.find(|it| Some(it.sensor) == chosen && it.is_known())
+        });
+        let beside_color = Beside::color([].into_iter(), cx);
+        let (beside_line, right) = beside.as_ref().map(|it| it.plot(beside_color)).unzip();
+        let series = series.map(|mut series: Vec<Series>| {
+            series.extend(beside_line);
+            (series, end)
+        });
+        let axes = Axes {
+            right,
+            ..Axes::new(ValueAxis::PERCENT, 1, self.cpu.clock(cx))
+        };
+        let Some(beside) = beside else {
+            return history_chart(series, None, config, axes, style, cx);
+        };
+        let usage = snapshot.and_then(|cpu| Some(cpu.usage.as_ref()?.total));
+        let label = match self.config.mode {
+            CpuChartMode::PerCore => "Cores",
+            _ => "Usage",
+        };
+        let legend = vec![
+            (label.into(), format::percent(usage, 0), color),
+            beside.legend(beside_color),
+        ];
+        let legend = Legend::render(legend, size.width, cx);
+        history_chart(series, Some(legend), config, axes, style, cx)
     }
 }
 
@@ -423,6 +609,7 @@ impl CoreCharts {
         let (color, label_color) = (scheme.primary, scheme.on_surface_variant);
         let count = snapshot.map_or(0, |cpu| cpu.core_history.len());
         let columns = Self::columns(count, size.width);
+        let axes = Axes::new(ValueAxis::PERCENT, 1, view.cpu.clock(cx));
 
         div()
             .debug_selector(|| "core-charts".into())
@@ -440,6 +627,7 @@ impl CoreCharts {
                         .and_then(|usage| usage.cores.iter().find(|core| core.id == id));
                     let detail = core_detail(id, usage, &cpu.sensors, config);
                     let series = Series::small_area(core.samples.clone(), color);
+                    let series = named(series, format!("Core {id}"));
                     div()
                         .min_w_0()
                         .min_h_0()
@@ -475,6 +663,7 @@ impl CoreCharts {
                             series,
                             cpu.history_end,
                             config.chart,
+                            &axes,
                             cx,
                         )))
                 })
@@ -594,7 +783,7 @@ mod tests {
         cx.update(|_, cx| hub.deliver_next(&wakes, cx));
         for (width, rows) in [(1200., 2.), (800., 2.), (500., 4.), (300., 8.)] {
             // Tall enough not to scroll.
-            cx.simulate_resize(size(px(width), px(1300.)));
+            cx.simulate_resize(size(px(width), px(1600.)));
             cx.run_until_parked();
             let page = cx.debug_bounds("cpu-page").unwrap();
             let cores = cx.debug_bounds("cores").unwrap();
@@ -616,6 +805,7 @@ mod tests {
         assert!(cx.debug_bounds("cores").is_none());
 
         click("toggle-Temperature", cx);
+        click("toggle-Power", cx);
         click("toggle-Chart", cx);
         assert!(cx.debug_bounds("toggle-Grid").is_none(), "of no use now");
         take_renders();
@@ -634,9 +824,15 @@ mod tests {
                 shown: true,
                 dots: false,
                 grid: false,
+                style: ChartStyle::Bars,
             },
             mode: CpuChartMode::PerCore,
+            core_style: ChartStyle::Dense,
             temperature: true,
+            temperature_style: ChartStyle::Automatic,
+            beside: Some(Sensor::Power),
+            power: true,
+            power_style: ChartStyle::Automatic,
             core_bars: true,
             sleep: true,
         };
@@ -644,6 +840,74 @@ mod tests {
         cx.run_until_parked();
         let shown = page.read_with(cx, |page, cx| page.chart.read(cx).config);
         assert_eq!(shown, config);
+    }
+
+    #[gpui::test]
+    fn the_temperature_or_the_power_can_join_the_usage(cx: &mut TestAppContext) {
+        let (hub, _engine, wakes) = cx.update(fake_app);
+        cx.update(|cx| AppConfig::update(cx, |app| app.appearance.reduced_motion = true));
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.simulate_resize(size(px(1000.), px(1300.)));
+        cx.update(|_, cx| hub.deliver_next(&wakes, cx));
+        cx.run_until_parked();
+        let config =
+            |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.global::<AppConfig>().cpu);
+        assert!(cx.debug_bounds("CpuTemperature").is_some());
+        click("toggle-Temperature in chart", cx);
+        assert_eq!(config(cx).beside, Some(Sensor::Temperature));
+        assert!(cx.debug_bounds("CpuTemperature").is_none(), "it moved");
+        assert!(cx.debug_bounds("CpuPower").is_some());
+
+        // There is one axis for them, so they take turns.
+        click("toggle-Power in chart", cx);
+        assert_eq!(config(cx).beside, Some(Sensor::Power));
+        assert!(cx.debug_bounds("CpuPower").is_none(), "it moved");
+        assert!(cx.debug_bounds("CpuTemperature").is_some(), "it is back");
+
+        // The same from the menu of the chart, which also has the styles.
+        click("CpuChart", cx);
+        click("style-Bars", cx);
+        assert_eq!(config(cx).chart.style, ChartStyle::Bars);
+        click("choice-Power", cx);
+        assert_eq!(config(cx).beside, None);
+        assert!(cx.debug_bounds("CpuPower").is_some());
+
+        // There is no place for it in a chart of each core.
+        cx.update(|_, cx| {
+            AppConfig::update(cx, |app| {
+                app.cpu.beside = Some(Sensor::Temperature);
+                app.cpu.mode = CpuChartMode::CoreCharts;
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("CpuTemperature").is_some());
+        for toggle in ["toggle-Temperature in chart", "toggle-Power in chart"] {
+            assert!(cx.debug_bounds(toggle).is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn the_pointer_shows_what_was_measured(cx: &mut TestAppContext) {
+        let (hub, _engine, wakes) = cx.update(fake_app);
+        cx.update(|cx| AppConfig::update(cx, |app| app.appearance.reduced_motion = true));
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.simulate_resize(size(px(1000.), px(1300.)));
+        cx.update(|_, cx| hub.deliver_next(&wakes, cx));
+        cx.run_until_parked();
+        for style in ChartClass::Values.styles() {
+            cx.update(|_, cx| AppConfig::update(cx, |app| app.cpu.chart.style = *style));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("readout").is_none());
+            let chart = cx.debug_bounds("CpuChart").unwrap();
+            // The latest samples are at the right.
+            let position = gpui::point(chart.right() - px(60.), chart.center().y);
+            cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("readout").is_some(), "{style:?}");
+            let away = gpui::point(px(1.), px(1.));
+            cx.simulate_mouse_move(away, None, gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
     }
 
     #[test]
@@ -698,6 +962,7 @@ mod tests {
         cx.update(|_, cx| hub.deliver_next(&wakes, cx));
         cx.run_until_parked();
         click("toggle-Temperature", cx);
+        click("toggle-Power", cx);
         let mode =
             |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.global::<AppConfig>().cpu.mode);
         assert!(cx.debug_bounds("toggle-Separate charts").is_none());

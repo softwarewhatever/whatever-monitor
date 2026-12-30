@@ -115,6 +115,7 @@ impl Hardware {
         sleep
     }
 
+    /// All but the power, which has a meter of its own.
     pub(crate) fn read_sensors(&self, failures: &mut FailureLog) -> CpuSensors {
         // A core that just went offline fails to read, and is left out.
         let clocks: Vec<_> = self
@@ -140,6 +141,7 @@ impl Hardware {
                 .temperature
                 .as_ref()
                 .and_then(|sensor| sensor.load("Temperature", sensor.thousandths(), failures)),
+            power_watts: None,
         }
     }
 }

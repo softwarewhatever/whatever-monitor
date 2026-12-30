@@ -34,6 +34,7 @@ pub struct BarChart {
     colors: Vec<Hsla>,
     foreground: Hsla,
     marks: Vec<SharedString>,
+    is_stacked: bool,
 }
 
 impl BarChart {
@@ -63,7 +64,14 @@ impl BarChart {
             colors: colors.into_iter().collect(),
             foreground,
             marks: Vec::new(),
+            is_stacked: false,
         }
+    }
+
+    /// Puts the bars of a group on top of each other. Their values must then add up to 1 at most.
+    pub fn stacked(mut self, is_stacked: bool) -> Self {
+        self.is_stacked = is_stacked;
+        self
     }
 
     /// Lines behind the bars, at the same distance from each other, from the bottom to the top.
@@ -118,6 +126,7 @@ impl RenderOnce for BarChart {
             .map(|group| group.label.clone())
             .collect();
         let colors = self.colors;
+        let is_stacked = self.is_stacked;
         let groups = self.groups.into_iter().enumerate().map(|(index, group)| {
             let is_known = group.values.is_some();
             let bars = group.values.into_iter().flatten().zip(colors.clone());
@@ -135,14 +144,19 @@ impl RenderOnce for BarChart {
                     div()
                         .size_full()
                         .flex()
-                        .items_end()
-                        .gap(px(1.))
+                        // The first one is at the bottom.
+                        .map(|group| match is_stacked {
+                            true => group.flex_col_reverse(),
+                            false => group.items_end().gap(px(1.)),
+                        })
                         .when(!is_known, |group| group.bg(pattern_slash(hatch, 1., 6.)))
                         .children(bars.map(|(value, color)| {
                             let value = value.clamp(0., 1.);
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .map(|bar| match is_stacked {
+                                    true => bar.w_full().flex_none(),
+                                    false => bar.flex_1().min_w_0(),
+                                })
                                 .h(relative(value))
                                 .when(value > 0., |bar| bar.min_h(Self::MIN_BAR))
                                 .rounded_t(px(3.))

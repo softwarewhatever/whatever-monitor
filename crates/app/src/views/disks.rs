@@ -3,20 +3,20 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use monitor_core::{
-    Disk, DiskActivity, DiskKind, DiskMetric, DiskSnapshot, Lines, Ssd, SsdSnapshot, SsdWarning,
-    Temperatures,
+    Disk, DiskActivity, DiskKind, DiskMetric, DiskSnapshot, Lines, SensorSamples, Ssd, SsdSnapshot,
+    SsdWarning,
 };
-use monitor_design::{Chip, EmblemState, MetricBar};
+use monitor_design::{ChartStyle, Chip, EmblemState, MetricBar};
 
 use super::{
-    chart::{Axes, MetricChart, PageChart, Plotted},
+    chart::{MetricChart, PageChart, Plotted},
     page::{Heading, adaptive, detail_tiles, reading, toggle, toggles},
     temperature::{TemperatureChart, TemperatureSource},
 };
 use crate::{
     config::{AppConfig, ChartConfig, DisksConfig},
     format,
-    hub::{Hub, TopicSubscription},
+    hub::{ChartClock, Hub, TopicSubscription},
     layout::Page,
     selection::Selection,
 };
@@ -371,6 +371,10 @@ impl PageChart for DiskChart {
         &mut app.disks.metrics
     }
 
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.disks.chart.style
+    }
+
     fn lines<'a>(disks: &'a DiskSnapshot, app: &AppConfig) -> Option<(&'a Lines<DiskMetric>, u64)> {
         let disk = chosen(disks, &app.disks)?;
         Some((&disk.history, disks.history_end))
@@ -386,13 +390,7 @@ pub struct DiskTemperature {
 
 impl TemperatureSource for DiskTemperature {
     const NAME: &'static str = "DiskTemperature";
-    /// A line for each minute.
-    const AXES: Axes = Axes {
-        values: Axes::CELSIUS.values,
-        every: (60 / SsdSnapshot::EVERY.as_secs()) as usize,
-        seconds: SsdSnapshot::EVERY.as_secs() as usize,
-        age: |seconds| format!("{} min", seconds / 60).into(),
-    };
+    const SECONDS: usize = SsdSnapshot::EVERY.as_secs() as usize;
 
     fn new(cx: &mut Context<TemperatureChart<Self>>) -> Self {
         let hub = cx.global::<Hub>().clone();
@@ -403,10 +401,21 @@ impl TemperatureSource for DiskTemperature {
     }
 
     fn config(app: &AppConfig) -> ChartConfig {
-        app.disks.chart
+        ChartConfig {
+            style: app.disks.temperature_style,
+            ..app.disks.chart
+        }
     }
 
-    fn temperatures(&self, cx: &App) -> Option<(Temperatures, Option<f32>)> {
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.disks.temperature_style
+    }
+
+    fn clock(&self, cx: &App) -> ChartClock {
+        self.ssds.clock(cx)
+    }
+
+    fn temperatures(&self, cx: &App) -> Option<(SensorSamples, Option<f32>)> {
         let (disks, ssds) = (self.disks.latest(cx)?, self.ssds.latest(cx)?);
         let ssd = ssd_of(chosen(&disks, &cx.global::<AppConfig>().disks)?, &ssds)?;
         Some((ssd.temperatures.clone(), ssd.temperature_celsius))

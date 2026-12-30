@@ -14,8 +14,9 @@ use monitor_core::{
     is_status_metric, split_metric_unit, synthesize_auto_widgets,
 };
 use monitor_design::{
-    Button, Connected, EmblemState, IconButton, SEAM, Segment, SegmentedButtons, StackedBar,
-    StatusChart, Switch, TabularNumbers, Theme, TypeScaleExt, corner, series_color, type_scale,
+    Button, ChartClass, ClickMenu, Connected, EmblemState, IconButton, SEAM, Segment,
+    SegmentedButtons, StackedBar, Switch, TabularNumbers, Theme, TypeScaleExt, corner,
+    series_color, type_scale,
 };
 
 use super::{
@@ -24,13 +25,13 @@ use super::{
     page::{Heading, adaptive, list_area, list_row, toggle, toggles},
     source_chart::{SourceCard, matching, measured, metric_names, sparkline},
     source_editor::SourceEditorModal,
-    status::{status, status_chart},
+    status::{natural_height, status, status_chart},
     widget_editor::WidgetEditorModal,
 };
 use crate::{
     backend::ConnectionState,
     config::{AppConfig, SourcesConfig, SourcesTab},
-    hub::{Hub, TopicSubscription},
+    hub::{ChartClock, Hub, TopicSubscription},
     layout::Page,
     servers,
     time_machine::TimeMachine,
@@ -458,6 +459,7 @@ impl SourcesPage {
                                     size.width,
                                     can_manage,
                                     this,
+                                    self.snapshot.clock(cx),
                                     cx,
                                 ),
                                 None => raw_metrics_card(
@@ -750,6 +752,7 @@ fn dashboard_grid(
     width: Pixels,
     can_manage: bool,
     page: WeakEntity<SourcesPage>,
+    clock: ChartClock,
     cx: &App,
 ) -> Div {
     let columns: u16 = if width >= TWO_COL_BREAKPOINT { 2 } else { 1 };
@@ -770,7 +773,7 @@ fn dashboard_grid(
             if SourceCard::has_history(widget.kind) {
                 with_history.next();
             }
-            status_widget_card(index, widget, reading, &matched, width, cx).flex_1()
+            status_widget_card(index, widget, reading, &matched, width, clock, cx).flex_1()
         } else if widget.kind == WidgetKind::Breakdown {
             breakdown_widget_card(index, widget, &matched, cx).flex_1()
         } else {
@@ -848,6 +851,8 @@ fn dashboard_grid(
                     .right_2()
                     .invisible()
                     .group_hover(hover_group, |actions| actions.visible())
+                    // The chart below it has a menu of its own.
+                    .occlude()
                     .child(actions)
             }))
     });
@@ -874,6 +879,7 @@ fn status_widget_card(
     reading: &SourceReading,
     matched: &[&SourceMetric],
     width: Pixels,
+    clock: ChartClock,
     cx: &App,
 ) -> Div {
     let scheme = Theme::of(cx);
@@ -883,22 +889,26 @@ fn status_widget_card(
         .iter()
         .zip(metric_names(matched))
         .map(|(metric, label)| {
-            let past = measured(reading, metric, hub, cx);
+            let past = measured(reading, metric, hub, clock, cx);
             seconds = past.seconds;
             status(metric.series_key(), label, metric.plot_value(), Some(&past))
         });
     let statuses: Vec<_> = statuses.collect();
     let width = width - PADDING * 2.;
-    let height = StatusChart::natural_height(statuses.len(), width);
+    let style = cx.global::<AppConfig>().sources.status_style;
+    let height = natural_height(statuses.len(), width, style);
     let chart = if statuses.is_empty() {
         div()
             .type_style(type_scale::BODY_SMALL)
             .text_color(scheme.on_surface_variant)
             .child("This source does not report it")
     } else {
-        div()
-            .h(height)
-            .child(status_chart(statuses, size(width, height), seconds))
+        let chart = status_chart(statuses, size(width, height), seconds, clock, style);
+        let id = format!("status-chart-{index}");
+        let menu = ClickMenu::new(id, chart, []).styles(ChartClass::Status, style, |style, cx| {
+            AppConfig::update(cx, |app| app.sources.status_style = style);
+        });
+        div().h(height).child(menu)
     };
     div()
         .debug_selector(|| format!("widget-status-{index}"))

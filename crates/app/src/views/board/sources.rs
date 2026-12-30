@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use gpui::{App, Context, SharedString};
 use monitor_core::{
     CpuSnapshot, DiskSnapshot, ExternalSourcesSnapshot, GpuSnapshot, MemoryMetric, MemorySnapshot,
-    Recordable, SourceMetric, SourceReading, SsdSnapshot, Temperatures,
+    Recordable, SensorSamples, SourceMetric, SourceReading, SsdSnapshot,
 };
 
 use crate::{
@@ -13,13 +13,14 @@ use crate::{
     board::{Block, Line, Reading, Scale},
     config::{AppConfig, LOCAL_SERVER_ID, LOCAL_SERVER_NAME, ServersConfig},
     format,
-    hub::{Hub, TopicSubscription},
+    hub::{ChartClock, Hub, TopicSubscription},
     layout::Page,
     servers::ServerManager,
     time_machine::TimeMachine,
     views::{
         amount,
-        chart::{Measured, Plotted},
+        chart::{Measured, Plotted, TEMPERATURE},
+        power::POWER,
         source_chart::{self, Named},
         status,
     },
@@ -42,6 +43,28 @@ pub struct Machine {
     disks: Option<TopicSubscription<DiskSnapshot>>,
     ssds: Option<TopicSubscription<SsdSnapshot>>,
     external: Option<TopicSubscription<ExternalSourcesSnapshot>>,
+}
+
+/// Which snapshot of a topic is needed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Charts {
+    /// With the charts to be shown.
+    Shown,
+    /// As it was measured, so that the last sample is the current value.
+    Plain,
+}
+
+fn snapshot<T: Recordable>(
+    topic: &Option<TopicSubscription<T>>,
+    charts: Charts,
+    cx: &App,
+) -> Option<(Arc<T>, ChartClock)> {
+    let topic = topic.as_ref()?;
+    let snapshot = match charts {
+        Charts::Shown => topic.latest(cx)?,
+        Charts::Plain => topic.plain(cx)?,
+    };
+    Some((snapshot, topic.clock(cx)))
 }
 
 fn latest<T: Recordable>(topic: &Option<TopicSubscription<T>>, cx: &App) -> Option<Arc<T>> {
@@ -100,7 +123,9 @@ impl Sources {
     /// `None` if there are no samples of it, such as those of a device that is not there. From 0 to
     /// 100, except for those of a source.
     pub fn measured(&self, line: &Line, cx: &App) -> Option<Measured> {
-        let measured = self.machine(&line.machine)?.measured(&line.reading, cx)?;
+        let measured = self
+            .machine(&line.machine)?
+            .measured(&line.reading, Charts::Shown, cx)?;
         Some(Measured {
             // Each machine sends its samples when it wants.
             track: format!("{} {}", line.machine, measured.track).into(),
@@ -117,7 +142,9 @@ impl Sources {
     /// The latest value of a metric that has no unit.
     pub fn value(&self, line: &Line, cx: &App) -> Option<f32> {
         let machine = self.machine(&line.machine)?;
-        let value = machine.find(&line.reading, cx, |_, metric| metric.plot_value());
+        let value = machine.find(&line.reading, Charts::Plain, cx, |_, metric| {
+            metric.plot_value()
+        });
         value.flatten().filter(|_| machine.is_current(cx))
     }
 
@@ -141,34 +168,43 @@ impl Sources {
             .iter()
             .map(|line| self.machine(&line.machine)?.external(cx))
             .collect();
-        // All or none are of a source, as they have the same scale.
-        let of_sources: Vec<_> = lines
+        let of_sources: Vec<Option<Named>> = lines
             .iter()
             .zip(&snapshots)
-            .filter_map(|(line, snapshot)| {
+            .map(|(line, snapshot)| {
                 let sources = snapshot.as_ref().map_or(&[][..], |it| &it.sources);
                 named(&line.reading, sources)
             })
             .collect();
-        let names: Vec<SharedString> = if of_sources.is_empty() {
-            lines.iter().map(|line| self.name(line, cx)).collect()
-        } else {
-            let without_source = of_sources.iter().map(|it| Named { source: "", ..*it });
-            let names = source_chart::names(&without_source.collect::<Vec<_>>());
-            names.into_iter().map(SharedString::from).collect()
-        };
-        let servers = &cx.global::<AppConfig>().servers;
+        // What tells those of sources apart, whatever else is in the block.
+        let known = || of_sources.iter().flatten();
+        let without_source = known().map(|it| Named { source: "", ..*it });
+        let mut apart = source_chart::names(&without_source.collect::<Vec<_>>()).into_iter();
+        let is_heat = |line: &Line| line.reading.scale() == Scale::Celsius;
+        let is_only_heat = lines.iter().all(is_heat);
+        let has_others = known().count() < lines.len();
         let has_machines = lines.iter().any(|line| line.machine != lines[0].machine);
-        let has_sources = of_sources
-            .iter()
-            .any(|it| it.source != of_sources[0].source);
-        let place = |(index, line): (usize, &Line)| -> SharedString {
+        let first_source = known().next().map(|it| it.source);
+        let has_sources = has_others || known().any(|it| Some(it.source) != first_source);
+        let servers = &cx.global::<AppConfig>().servers;
+        let name = |(line, source): (&Line, &Option<Named>)| {
+            let name: SharedString = match source {
+                Some(_) => apart.next().unwrap_or_default().into(),
+                // "CPU" is what its usage is called.
+                None if is_heat(line) && !is_only_heat => {
+                    format!("{} temperature", self.name(line, cx)).into()
+                }
+                None => self.name(line, cx),
+            };
             let machine = has_machines.then(|| machine_name(&line.machine, servers));
-            let source = has_sources.then(|| of_sources[index].source.to_owned());
-            let place: Vec<_> = machine.into_iter().chain(source).collect();
-            place.join(" · ").into()
+            let source = source.as_ref().filter(|_| has_sources);
+            let place = machine
+                .into_iter()
+                .chain(source.map(|it| it.source.to_owned()));
+            let place: Vec<_> = place.collect();
+            (place.join(" · ").into(), name)
         };
-        lines.iter().enumerate().map(place).zip(names).collect()
+        lines.iter().zip(&of_sources).map(name).collect()
     }
 
     /// What a reading is called next to those of anything else on its machine.
@@ -208,11 +244,12 @@ impl Machine {
             |topic: fn(&Reading) -> bool| readings.is_none_or(|it| it.iter().any(topic));
         use Reading::*;
         let hub = &self.hub;
-        let cpu = is_needed(|it| matches!(it, Cpu | Core { .. } | CpuTemperature));
+        let cpu = is_needed(|it| matches!(it, Cpu | Core { .. } | CpuTemperature | CpuPower));
         need(&mut self.cpu, cpu, hub, cx);
-        let memory = is_needed(|it| matches!(it, Memory { .. }));
+        let memory = is_needed(|it| matches!(it, Memory { .. } | MemoryPower));
         need(&mut self.memory, memory, hub, cx);
-        let gpus = is_needed(|it| matches!(it, Gpu { .. } | GpuTemperature { .. }));
+        let gpus =
+            is_needed(|it| matches!(it, Gpu { .. } | GpuTemperature { .. } | GpuPower { .. }));
         need(&mut self.gpus, gpus, hub, cx);
         let disks = is_needed(|it| matches!(it, Disk { .. }));
         need(&mut self.disks, disks, hub, cx);
@@ -257,6 +294,7 @@ impl Machine {
     fn find<T>(
         &self,
         reading: &Reading,
+        charts: Charts,
         cx: &App,
         found: impl FnOnce(&SourceReading, &SourceMetric) -> T,
     ) -> Option<T> {
@@ -269,69 +307,90 @@ impl Machine {
         else {
             return None;
         };
-        let snapshot = self.external(cx)?;
+        let (snapshot, _) = snapshot(&self.external, charts, cx)?;
         let source = snapshot.sources.iter().find(|it| it.id == *source)?;
         let mut metrics = source.metrics.iter();
         let metric = metrics.find(|it| it.name == *metric && it.labels == *labels)?;
         Some(found(source, metric))
     }
 
-    fn measured(&self, reading: &Reading, cx: &App) -> Option<Measured> {
-        let measured = |track: &'static str, samples: &Arc<[Option<f32>]>, end| Measured {
+    fn measured(&self, reading: &Reading, charts: Charts, cx: &App) -> Option<Measured> {
+        type Samples = Arc<[Option<f32>]>;
+        let measured = |track: &'static str, samples: &Samples, end, clock: ChartClock| Measured {
             track: track.into(),
             samples: samples.clone(),
             end,
-            seconds: 1,
+            seconds: clock.seconds(1),
+            clock,
         };
-        let temperature = |track, temperatures: &Temperatures| {
-            let is_known = temperatures.is_known();
-            is_known.then(|| measured(track, &temperatures.samples, temperatures.end))
+        let sensor = |track, sensor: &SensorSamples, clock| {
+            let is_known = sensor.is_known();
+            is_known.then(|| measured(track, &sensor.samples, sensor.end, clock))
         };
         match reading {
             Reading::Cpu => {
-                let cpu = self.cpu(cx)?;
-                Some(measured("cpu", &cpu.history, cpu.history_end))
+                let (cpu, clock) = snapshot(&self.cpu, charts, cx)?;
+                Some(measured("cpu", &cpu.history, cpu.history_end, clock))
             }
             Reading::Core { id } => {
-                let cpu = self.cpu(cx)?;
+                let (cpu, clock) = snapshot(&self.cpu, charts, cx)?;
                 let core = cpu.core_history.iter().find(|core| core.id == *id)?;
-                Some(measured("cpu", &core.samples, cpu.history_end))
+                Some(measured("cpu", &core.samples, cpu.history_end, clock))
             }
             Reading::Memory { metric } => {
-                let memory = self.memory(cx)?;
+                let (memory, clock) = snapshot(&self.memory, charts, cx)?;
                 let samples = memory.history.get(*metric)?;
-                Some(measured("memory", samples, memory.history_end))
+                Some(measured("memory", samples, memory.history_end, clock))
             }
             Reading::Gpu { card, metric } => {
-                let gpus = self.gpus(cx)?;
+                let (gpus, clock) = snapshot(&self.gpus, charts, cx)?;
                 let gpu = gpus.gpus.iter().find(|gpu| gpu.info.address == *card)?;
                 let samples = gpu.history.get(*metric)?;
-                Some(measured("gpu", samples, gpus.history_end))
+                Some(measured("gpu", samples, gpus.history_end, clock))
             }
             Reading::Disk { disk, metric } => {
-                let disks = self.disks(cx)?;
+                let (disks, clock) = snapshot(&self.disks, charts, cx)?;
                 let disk = disks.disks.iter().find(|it| it.info.name == *disk)?;
                 let samples = disk.history.get(*metric)?;
-                Some(measured("disk", samples, disks.history_end))
+                Some(measured("disk", samples, disks.history_end, clock))
             }
-            Reading::CpuTemperature => temperature("cpu", &self.cpu(cx)?.temperatures),
+            Reading::CpuTemperature => {
+                let (cpu, clock) = snapshot(&self.cpu, charts, cx)?;
+                sensor("cpu temperature", &cpu.temperatures, clock)
+            }
             Reading::GpuTemperature { card } => {
-                let gpus = self.gpus(cx)?;
+                let (gpus, clock) = snapshot(&self.gpus, charts, cx)?;
                 let gpu = gpus.gpus.iter().find(|gpu| gpu.info.address == *card)?;
-                temperature("gpu", &gpu.temperatures)
+                sensor("gpu temperature", &gpu.temperatures, clock)
             }
             Reading::DiskTemperature { disk } => {
-                let ssds = self.ssds(cx)?;
+                let (ssds, clock) = snapshot(&self.ssds, charts, cx)?;
                 let ssd = ssds.ssds.iter().find(|ssd| ssd.info.name == *disk)?;
-                let measured = temperature("ssd", &ssd.temperatures)?;
+                let measured = sensor("ssd", &ssd.temperatures, clock)?;
                 Some(Measured {
-                    seconds: SsdSnapshot::EVERY.as_secs() as usize,
+                    seconds: clock.seconds(SsdSnapshot::EVERY.as_secs() as usize),
                     ..measured
                 })
             }
-            Reading::Source { .. } => self.find(reading, cx, |source, metric| {
-                source_chart::measured(source, metric, &self.hub, cx)
-            }),
+            Reading::CpuPower => {
+                let (cpu, clock) = snapshot(&self.cpu, charts, cx)?;
+                sensor("cpu power", &cpu.power, clock)
+            }
+            Reading::MemoryPower => {
+                let (memory, clock) = snapshot(&self.memory, charts, cx)?;
+                sensor("memory power", &memory.power, clock)
+            }
+            Reading::GpuPower { card } => {
+                let (gpus, clock) = snapshot(&self.gpus, charts, cx)?;
+                let gpu = gpus.gpus.iter().find(|gpu| gpu.info.address == *card)?;
+                sensor("gpu power", &gpu.power, clock)
+            }
+            Reading::Source { .. } => {
+                let clock = self.external.as_ref()?.clock(cx);
+                self.find(reading, charts, cx, |source, metric| {
+                    source_chart::measured(source, metric, &self.hub, clock, cx)
+                })
+            }
         }
     }
 
@@ -339,16 +398,17 @@ impl Machine {
         if !self.is_current(cx) {
             return None;
         }
-        let latest = || self.measured(reading, cx)?.latest();
+        let latest = || self.measured(reading, Charts::Plain, cx)?.latest();
         match reading.scale() {
             Scale::Percent => Some(format::percent(latest(), 0)),
-            Scale::Celsius | Scale::DiskCelsius => Some(format::celsius(latest())),
+            Scale::Celsius => Some(format::celsius(latest())),
+            Scale::Watts => Some(format::watts(latest())),
             Scale::Status => {
                 let word = |value| if status::is_up(value) { "Up" } else { "Down" };
                 Some(word(latest()?).into())
             }
             Scale::Amount { unit, .. } => {
-                let found = self.find(reading, cx, |_, metric| {
+                let found = self.find(reading, Charts::Plain, cx, |_, metric| {
                     let is_known = metric.plot_value().is_some();
                     is_known.then(|| amount::of_metric(metric, unit).into())
                 });
@@ -387,6 +447,9 @@ pub fn name(machine: Option<&Machine>, reading: &Reading, cx: &App) -> SharedStr
         },
         Reading::Gpu { card, metric } => of(&card_name(card), metric.label()),
         Reading::GpuTemperature { card } => card_name(card).into(),
+        Reading::CpuPower => of("CPU", POWER),
+        Reading::MemoryPower => of("Memory", POWER),
+        Reading::GpuPower { card } => of(&card_name(card), POWER),
         Reading::Disk { disk, metric } => {
             let snapshot = machine.and_then(|machine| machine.disks(cx));
             let names = snapshot.iter().flat_map(|it| &it.disks);
@@ -479,30 +542,28 @@ pub fn title(block: &Block, servers: &ServersConfig) -> SharedString {
 }
 
 fn topics(block: &Block) -> SharedString {
-    match block.scale() {
-        None => return "Empty".into(),
-        Some(Scale::Celsius | Scale::DiskCelsius) => return "Temperature".into(),
-        Some(Scale::Percent) => {}
-        Some(Scale::Amount { .. } | Scale::Status) => {
-            let mut titles = Vec::new();
-            for line in block.lines() {
-                let title = named(&line.reading, &[]).map(Named::title);
-                titles.extend(title.filter(|title| !titles.contains(title)));
-            }
-            return titles.join(" · ").into();
-        }
+    if block.lines().is_empty() {
+        return "Empty".into();
     }
-    let mut topics = Vec::new();
+    let mut topics: Vec<String> = Vec::new();
     for line in block.lines() {
         let page = match &line.reading {
-            Reading::Cpu | Reading::Core { .. } | Reading::CpuTemperature => Page::Cpu,
-            Reading::Memory { .. } => Page::Memory,
-            Reading::Gpu { .. } | Reading::GpuTemperature { .. } => Page::Gpu,
-            Reading::Disk { .. } | Reading::DiskTemperature { .. } => Page::Disks,
-            Reading::Source { .. } => Page::Sources,
+            Reading::Cpu | Reading::Core { .. } => Page::Cpu.label(),
+            Reading::Memory { .. } => Page::Memory.label(),
+            Reading::Gpu { .. } => Page::Gpu.label(),
+            Reading::Disk { .. } => Page::Disks.label(),
+            Reading::CpuTemperature
+            | Reading::GpuTemperature { .. }
+            | Reading::DiskTemperature { .. } => TEMPERATURE,
+            Reading::CpuPower | Reading::MemoryPower | Reading::GpuPower { .. } => POWER,
+            Reading::Source { .. } => "",
         };
-        if !topics.contains(&page.label()) {
-            topics.push(page.label());
+        let topic = match named(&line.reading, &[]) {
+            Some(named) => named.title(),
+            None => page.to_owned(),
+        };
+        if !topics.contains(&topic) {
+            topics.push(topic);
         }
     }
     topics.join(" · ").into()
@@ -527,6 +588,23 @@ mod tests {
         assert_eq!(only(names[..1].iter(), "a"), "Disk");
         assert_eq!(only(names.iter(), "a"), "a");
         assert_eq!(only(names[..1].iter(), "gone"), "gone");
+    }
+
+    #[test]
+    fn a_title_lists_every_kind() {
+        let mut board = Board::default();
+        let metric = MemoryMetric::Ram;
+        for reading in [
+            Reading::Cpu,
+            Reading::Core { id: 1 },
+            Reading::CpuTemperature,
+            Reading::CpuPower,
+            Reading::Memory { metric },
+        ] {
+            board.toggle(0, LOCAL_SERVER_ID, reading);
+        }
+        let title = title(board.block(0).unwrap(), &ServersConfig::default());
+        assert_eq!(title, "CPU · Temperature · Power · Memory");
     }
 
     #[test]

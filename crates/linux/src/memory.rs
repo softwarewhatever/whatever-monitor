@@ -5,12 +5,14 @@ use std::{
 
 use monitor_core::{
     Cadence, Collector, CompressedMemory, Failure, FailureCause, FailureLog, LoadFailure,
-    MemoryDetails, MemoryHistory, MemoryInfo, MemorySnapshot, Step,
+    MemoryDetails, MemoryHistory, MemoryInfo, MemorySnapshot, SensorHistory, Step,
 };
 
 use crate::{
     memory_activity::{self, Counters, RateMeter},
-    memory_hardware, pressure,
+    memory_hardware,
+    power::MemoryPower,
+    pressure,
     process::load_page_size,
     sysfs,
 };
@@ -28,6 +30,9 @@ pub struct MemoryCollector {
     rates: RateMeter,
     latest: MemorySnapshot,
     history: MemoryHistory,
+    /// Opened on the first sample too.
+    power_meter: Option<MemoryPower>,
+    power: SensorHistory<MemoryInfo>,
     /// Of what is read only once.
     lasting_failures: FailureLog,
     failures: FailureLog,
@@ -42,6 +47,8 @@ impl MemoryCollector {
             rates: RateMeter::new(load_page_size(&mut lasting_failures)),
             latest: MemorySnapshot::default(),
             history: MemoryHistory::default(),
+            power_meter: None,
+            power: SensorHistory::default(),
             lasting_failures,
             failures: FailureLog::default(),
         }
@@ -50,18 +57,22 @@ impl MemoryCollector {
     fn sample(&mut self, step: Step, snapshot: Option<MemorySnapshot>) -> MemorySnapshot {
         if step == Step::Baseline {
             self.history.mark_gap();
+            self.power.mark_gap();
         }
         if let Some(snapshot) = snapshot {
             self.latest = snapshot;
             if let (Step::Baseline | Step::Delta, Some(measured)) = (step, self.latest.measured()) {
                 self.history.push(measured);
+                self.power.push(self.latest.measured_power());
             }
         }
-        MemorySnapshot {
+        let mut snapshot = MemorySnapshot {
             history: self.history.metrics(),
             history_end: self.history.end(),
             ..self.latest.clone()
-        }
+        };
+        snapshot.set_power(&self.power);
+        snapshot
     }
 }
 
@@ -103,6 +114,8 @@ impl Collector for MemoryCollector {
             .info
             .get_or_insert_with(|| memory_hardware::discover(&mut self.lasting_failures).into())
             .clone();
+        let power = self.power_meter.get_or_insert_with(MemoryPower::open);
+        let power_watts = power.sample(step, now, failures);
         let pressure = failures.load(
             "Waiting for memory",
             pressure::MEMORY,
@@ -130,6 +143,7 @@ impl Collector for MemoryCollector {
                     (zswap, zram) => zswap.or(zram),
                 },
                 rates,
+                power_watts,
                 ..usage
             });
         self.sample(step, snapshot)

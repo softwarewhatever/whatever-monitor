@@ -3,20 +3,21 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use monitor_core::{
-    Gpu, GpuEngines, GpuMetric, GpuReadings, GpuSnapshot, Lines, Temperatures, VideoUsage,
+    Gpu, GpuEngines, GpuMetric, GpuReadings, GpuSnapshot, Lines, SensorSamples, VideoUsage,
 };
-use monitor_design::{Chip, EmblemState, MetricBar};
+use monitor_design::{ChartStyle, Chip, EmblemState, MetricBar};
 
 use super::{
-    chart::{MetricChart, PageChart, Plotted},
+    chart::{Beside, MetricChart, PageChart, Plotted},
     hardware_detail,
     page::{Heading, adaptive, detail_tiles, reading, toggle, toggles},
+    power::{POWER, Power, PowerChart, PowerSource},
     temperature::{TemperatureChart, TemperatureSource},
 };
 use crate::{
-    config::{AppConfig, ChartConfig, GpuConfig, GpuTab},
+    config::{AppConfig, ChartConfig, GpuConfig, GpuTab, Sensor},
     format,
-    hub::{Hub, TopicSubscription},
+    hub::{ChartClock, Hub, TopicSubscription},
     layout::Page,
     selection::Selection,
 };
@@ -39,6 +40,7 @@ pub struct GpuPage {
     gpus: TopicSubscription<GpuSnapshot>,
     chart: Entity<MetricChart<GpuChart>>,
     temperature: Entity<TemperatureChart<GpuTemperature>>,
+    power: Entity<PowerChart<GpuPower>>,
     bars: Entity<GpuBars>,
     _config: Subscription,
 }
@@ -62,6 +64,7 @@ impl GpuPage {
             gpus: cx.global::<Hub>().clone().subscribe(cx),
             chart: cx.new(MetricChart::new),
             temperature: cx.new(TemperatureChart::new),
+            power: cx.new(PowerChart::new),
             bars: cx.new(|cx| GpuBars::new(config, cx)),
             _config: cx.observe_global::<AppConfig>(|this, cx| {
                 let config = cx.global::<AppConfig>().gpu;
@@ -90,6 +93,13 @@ impl GpuPage {
                     || gpu.readings.temperature_celsius.is_some()
                     || gpu.temperatures.is_known()
             });
+        let has_power = gpu.is_some_and(|gpu| {
+            gpu.asleep || gpu.readings.power_watts.is_some() || gpu.power.is_known()
+        });
+        let beside = config.beside().filter(|_| config.chart.shown);
+        let own_temperature =
+            has_temperature && config.temperature && beside != Some(Sensor::Temperature);
+        let own_power = has_power && config.power && beside != Some(Sensor::Power);
         let bars_height = gpu.map_or(px(0.), |gpu| {
             GpuBars::height(&gpu.readings, config, size.width)
         });
@@ -127,7 +137,7 @@ impl GpuPage {
             .child(Self::tabs(config.tab));
         match config.tab {
             GpuTab::Overview => page
-                .child(Self::toggles(config, has_temperature))
+                .child(Self::toggles(config, has_temperature, has_power))
                 .when(config.chart.shown, |page| {
                     page.child(
                         self.chart
@@ -135,11 +145,15 @@ impl GpuPage {
                             .cached(style().flex_1().min_h(chart_height)),
                     )
                 })
-                .when(config.temperature && has_temperature, |page| {
+                .when(own_temperature, |page| {
                     page.child(TemperatureChart::element(
                         &self.temperature,
                         !config.chart.shown,
                     ))
+                })
+                .when(own_power, |page| {
+                    let is_alone = !config.chart.shown && !own_temperature;
+                    page.child(PowerChart::element(&self.power, is_alone))
                 })
                 .when(bars_height > px(0.), |page| {
                     page.child(self.bars.clone().cached(style().flex_none().h(bars_height)))
@@ -182,9 +196,10 @@ impl GpuPage {
         }))
     }
 
-    fn toggles(config: GpuConfig, has_temperature: bool) -> Div {
+    fn toggles(config: GpuConfig, has_temperature: bool, has_power: bool) -> Div {
         let chart = config.chart;
         let temperature = has_temperature && config.temperature;
+        let power = has_power && config.power;
         toggles(
             [toggle("Chart", chart.shown, |app, on| {
                 app.gpu.chart.shown = on;
@@ -197,11 +212,25 @@ impl GpuPage {
                     toggle("Dots", chart.dots, |app, on| app.gpu.chart.dots = on),
                 ]
                 .into_iter()
-                .filter(|_| chart.shown || temperature),
+                .filter(|_| chart.shown || temperature || power),
             )
             .chain(has_temperature.then(|| {
                 toggle("Temperature", config.temperature, |app, on| {
                     app.gpu.temperature = on;
+                })
+            }))
+            .chain(has_power.then(|| toggle(POWER, config.power, |app, on| app.gpu.power = on)))
+            // They take turns, since there is one more axis.
+            .chain((chart.shown && temperature).then(|| {
+                let on = config.beside() == Some(Sensor::Temperature);
+                toggle("Temperature in chart", on, |app, on| {
+                    app.gpu.set_beside(Sensor::Temperature, on);
+                })
+            }))
+            .chain((chart.shown && power).then(|| {
+                let on = config.beside() == Some(Sensor::Power);
+                toggle("Power in chart", on, |app, on| {
+                    app.gpu.set_beside(Sensor::Power, on);
                 })
             }))
             .chain([
@@ -228,7 +257,7 @@ fn summary(gpu: Option<&Gpu>) -> [SharedString; 2] {
     } else if gpu.readings == GpuReadings::default() {
         "Its driver reports nothing that can be shown".into()
     } else {
-        format::gpu_sensors(&gpu.readings)
+        format::gpu_sensors(gpu)
     };
     [gpu.info.name.clone().into(), state]
 }
@@ -317,6 +346,29 @@ impl PageChart for GpuChart {
         &mut app.gpu.metrics
     }
 
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.gpu.chart.style
+    }
+
+    fn sensors(gpus: &GpuSnapshot, app: &AppConfig) -> Vec<Beside> {
+        let Some((_, gpu)) = chosen(gpus, app.gpu) else {
+            return Vec::new();
+        };
+        let readings = &gpu.readings;
+        vec![
+            Beside::temperature(&gpu.temperatures, readings.temperature_celsius),
+            Beside::power(power_label(gpu), &gpu.power, readings.power_watts),
+        ]
+    }
+
+    fn beside(app: &AppConfig) -> Option<Sensor> {
+        app.gpu.beside()
+    }
+
+    fn set_beside(app: &mut AppConfig, sensor: Sensor, on: bool) {
+        app.gpu.set_beside(sensor, on);
+    }
+
     fn lines<'a>(gpus: &'a GpuSnapshot, app: &AppConfig) -> Option<(&'a Lines<GpuMetric>, u64)> {
         let (_, gpu) = chosen(gpus, app.gpu)?;
         Some((&gpu.history, gpus.history_end))
@@ -334,13 +386,68 @@ impl TemperatureSource for GpuTemperature {
     }
 
     fn config(app: &AppConfig) -> ChartConfig {
-        app.gpu.chart
+        ChartConfig {
+            style: app.gpu.temperature_style,
+            ..app.gpu.chart
+        }
     }
 
-    fn temperatures(&self, cx: &App) -> Option<(Temperatures, Option<f32>)> {
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.gpu.temperature_style
+    }
+
+    fn clock(&self, cx: &App) -> ChartClock {
+        self.0.clock(cx)
+    }
+
+    fn temperatures(&self, cx: &App) -> Option<(SensorSamples, Option<f32>)> {
         let gpus = self.0.latest(cx)?;
         let (_, gpu) = chosen(&gpus, cx.global::<AppConfig>().gpu)?;
         Some((gpu.temperatures.clone(), gpu.readings.temperature_celsius))
+    }
+}
+
+/// How much power the card chosen uses.
+pub struct GpuPower(TopicSubscription<GpuSnapshot>);
+
+impl PowerSource for GpuPower {
+    const NAME: &'static str = "GpuPower";
+
+    fn new(cx: &mut Context<PowerChart<Self>>) -> Self {
+        Self(cx.global::<Hub>().clone().subscribe(cx))
+    }
+
+    fn config(app: &AppConfig) -> ChartConfig {
+        ChartConfig {
+            style: app.gpu.power_style,
+            ..app.gpu.chart
+        }
+    }
+
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.gpu.power_style
+    }
+
+    fn clock(&self, cx: &App) -> ChartClock {
+        self.0.clock(cx)
+    }
+
+    fn power(&self, cx: &App) -> Option<Power> {
+        let gpus = self.0.latest(cx)?;
+        let (_, gpu) = chosen(&gpus, cx.global::<AppConfig>().gpu)?;
+        Some(Power {
+            samples: gpu.power.clone(),
+            current: gpu.readings.power_watts,
+            label: power_label(gpu),
+        })
+    }
+}
+
+pub fn power_label(gpu: &Gpu) -> &'static str {
+    if gpu.shares_power() {
+        "Power with the CPU"
+    } else {
+        POWER
     }
 }
 
@@ -497,6 +604,7 @@ mod tests {
         click("toggle-Details", cx);
         assert!(cx.debug_bounds("gpu-details").is_none());
         click("toggle-Temperature", cx);
+        click("toggle-Power", cx);
         click("toggle-Chart", cx);
         assert!(cx.debug_bounds("toggle-Grid").is_none(), "of no use now");
 
@@ -504,6 +612,39 @@ mod tests {
         click("gpu-1", cx);
         assert_eq!(cx.update(|_, cx| cx.global::<AppConfig>().gpu.selected), 1);
         assert!(cx.debug_bounds("gpu-bars").is_none());
+    }
+
+    #[gpui::test]
+    fn the_temperature_or_the_power_can_join_the_usage(cx: &mut TestAppContext) {
+        let (hub, _engine, wakes) = cx.update(fake_app);
+        cx.update(|cx| {
+            AppConfig::update(cx, |app| {
+                app.appearance.reduced_motion = true;
+                app.layout.show_alone(Page::Gpu);
+            });
+        });
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.simulate_resize(size(px(1000.), px(1500.)));
+        cx.update(|_, cx| hub.deliver_next(&wakes, cx));
+        cx.run_until_parked();
+        for (toggle, moved, stays) in [
+            ("toggle-Power in chart", "GpuPower", "GpuTemperature"),
+            ("toggle-Temperature in chart", "GpuTemperature", "GpuPower"),
+        ] {
+            click(toggle, cx);
+            assert!(cx.debug_bounds(moved).is_none(), "{moved}");
+            assert!(cx.debug_bounds(stays).is_some(), "{stays}");
+        }
+        // Hidden, it leaves the chart too.
+        click("toggle-Temperature", cx);
+        assert_eq!(
+            cx.update(|_, cx| cx.global::<AppConfig>().gpu.beside()),
+            None
+        );
+        click("GpuChart", cx);
+        click("choice-Temperature", cx);
+        let shown = cx.update(|_, cx| cx.global::<AppConfig>().gpu.beside());
+        assert_eq!(shown, Some(Sensor::Temperature), "and is shown for it");
     }
 
     #[gpui::test]

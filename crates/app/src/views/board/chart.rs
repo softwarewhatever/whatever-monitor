@@ -1,10 +1,10 @@
 use gpui::{
-    AnyElement, Context, Entity, Hsla, IntoElement, Pixels, Render, SharedString, Size,
-    Subscription, Window, div, prelude::*, px, transparent_black,
+    AnyElement, Context, Entity, IntoElement, Pixels, Render, SharedString, Size, Subscription,
+    Window, div, prelude::*, px, transparent_black,
 };
 use monitor_core::{ExternalSourcesSnapshot, Recordable};
 use monitor_design::{
-    Icon, Series, Status, Theme, Track, TypeScaleExt, corner, series_color, type_scale,
+    ChartClass, ChartStyle, Icon, Status, Theme, TypeScaleExt, corner, series_color, type_scale,
 };
 
 use super::{picker::ReadingPicker, sources::Sources};
@@ -13,12 +13,10 @@ use crate::{
     config::{AppConfig, ChartConfig},
     servers::ServerManager,
     views::{
-        chart::{Axes, Legend, Measured, PADDING, overlaid_chart},
-        disks::DiskTemperature,
+        chart::{Legend, PADDING, overlaid_chart},
         page::adaptive,
-        source_chart::plot,
+        plot::{Line, Unit, plot},
         status::{status, status_chart},
-        temperature::TemperatureSource,
     },
 };
 
@@ -62,6 +60,8 @@ impl BlockChart {
             shown: true,
             grid: board.grid,
             dots: board.dots,
+            // Each block has its own.
+            style: ChartStyle::Automatic,
         };
         let block = board.block(id).filter(|block| !block.lines().is_empty());
         let picker = self.picker.clone();
@@ -76,9 +76,7 @@ impl BlockChart {
                 });
             })
             .child(match block.cloned() {
-                Some(block) if block.scale() == Some(Scale::Status) => {
-                    self.statuses(&block, size, cx)
-                }
+                Some(block) if block.is_status() => self.statuses(&block, size, cx),
                 Some(block) => self.chart(&block, size, config, cx),
                 None => invitation(cx),
             })
@@ -96,6 +94,9 @@ impl BlockChart {
         let seconds = lines
             .iter()
             .filter_map(|(_, past)| Some(past.as_ref()?.seconds));
+        let clock = lines
+            .iter()
+            .find_map(|(_, past)| Some(past.as_ref()?.clock));
         // Until something is known, whatever it will be.
         let recorded = ExternalSourcesSnapshot::RECORD_EVERY.as_secs() as usize;
         let seconds = seconds.max().unwrap_or(recorded);
@@ -118,7 +119,13 @@ impl BlockChart {
             .rounded(corner::L)
             .overflow_hidden()
             .bg(Theme::of(cx).surface_container)
-            .child(status_chart(statuses.collect(), inner, seconds))
+            .child(status_chart(
+                statuses.collect(),
+                inner,
+                seconds,
+                clock.unwrap_or_default(),
+                block.style(),
+            ))
             .into_any_element()
     }
 
@@ -129,7 +136,6 @@ impl BlockChart {
         config: ChartConfig,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let scale = block.scale().unwrap_or(Scale::Percent);
         // Alone, a line needs no color of its own and follows the theme, as on the other pages.
         let is_alone = block.lines().len() == 1;
         let mut lines = Vec::new();
@@ -140,9 +146,18 @@ impl BlockChart {
             } else {
                 series_color(line.color, cx)
             };
-            names.push((name, self.sources.latest(line, cx), color));
+            names.push((name.clone(), self.sources.latest(line, cx), color));
             let measured = self.sources.measured(line, cx);
-            lines.extend(measured.map(|measured| (measured, color)));
+            lines.extend(measured.map(|measured| Line {
+                measured,
+                name,
+                color,
+                unit: unit(&line.reading),
+                metric: match &line.reading {
+                    Reading::Source { metric, .. } => metric.clone().into(),
+                    _ => SharedString::default(),
+                },
+            }));
         }
 
         let fitting = Legend::fitting(names.len(), size);
@@ -152,48 +167,24 @@ impl BlockChart {
             names.truncate(kept);
             names.push((more, SharedString::default(), transparent_black()));
         }
-        let (tracks, axes) = match scale {
-            // It has no axis: see `statuses`.
-            Scale::Percent | Scale::Status => (tracks(lines, is_alone), Axes::PERCENT),
-            Scale::Celsius => (tracks(lines, is_alone), Axes::CELSIUS),
-            Scale::DiskCelsius => (tracks(lines, is_alone), DiskTemperature::AXES),
-            Scale::Amount { unit, .. } => {
-                plot(lines, has_several_metrics(block), unit.map(Into::into))
-            }
-        };
+        let (tracks, axes) = plot(lines);
         let legend = Legend::render(names, size.width, cx);
-        overlaid_chart(tracks, Some(legend), config, axes, cx).into_any_element()
+        let style = ChartClass::Values.resolve(block.style());
+        overlaid_chart(tracks, Some(legend), config, axes, style, cx).into_any_element()
     }
 }
 
-/// Of lines that go from 0 to 100.
-fn tracks(lines: Vec<(Measured, Hsla)>, is_alone: bool) -> Vec<Track> {
-    let mut tracks: Vec<(SharedString, u64, Vec<Series>)> = Vec::new();
-    for (line, color) in lines {
-        let series = if is_alone {
-            Series::area(line.samples, color)
-        } else {
-            Series::line(line.samples, color)
-        };
-        match tracks.iter_mut().find(|(name, ..)| *name == line.track) {
-            Some((.., lines)) => lines.push(series),
-            None => tracks.push((line.track, line.end, vec![series])),
-        }
+fn unit(reading: &Reading) -> Unit {
+    match reading.scale() {
+        // It has no axis: see `statuses`.
+        Scale::Percent | Scale::Status => Unit::Percent,
+        Scale::Celsius => Unit::Celsius,
+        Scale::Watts => Unit::watts(),
+        Scale::Amount { unit, rate } => Unit::Amount {
+            unit: unit.map(Into::into),
+            rate,
+        },
     }
-    tracks
-        .into_iter()
-        .map(|(name, end, series)| Track::new(name, series, end))
-        .collect()
-}
-
-/// Whether the lines, all of sources, may have nothing in common but their unit.
-fn has_several_metrics(block: &Block) -> bool {
-    let mut metrics = block.lines().iter().map(|line| match &line.reading {
-        Reading::Source { metric, .. } => Some(metric),
-        _ => None,
-    });
-    let first = metrics.next();
-    metrics.any(|metric| Some(metric) != first)
 }
 
 /// What an empty block shows.

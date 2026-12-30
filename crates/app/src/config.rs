@@ -1,8 +1,8 @@
 use std::{cmp::Ordering, collections::BTreeSet};
 
 use gpui::{App, Global};
-use monitor_core::{DiskMetric, GpuMetric, MemoryMetric, NetworkMetric, TrafficSpan};
-use monitor_design::Appearance;
+use monitor_core::{ChartSpan, DiskMetric, GpuMetric, MemoryMetric, NetworkMetric, TrafficSpan};
+use monitor_design::{Appearance, ChartStyle};
 use serde::{Deserialize, Serialize};
 
 use crate::{board::Board, layout::Layout, selection::Selection};
@@ -18,6 +18,9 @@ pub struct AppConfig {
     pub appearance: Appearance,
     /// Measured values glide to each new sample instead of jumping.
     pub smooth_slides: bool,
+    /// How much time the charts of all pages show. What the time bar shows is in
+    /// [`HistoryConfig::span`].
+    pub chart_span: ChartSpan,
     /// Shows this app's own frame rate, frame times and resource use.
     pub show_fps: bool,
     /// The sidebar shows a small chart for each page that has one, if there is room. Otherwise, it
@@ -268,18 +271,58 @@ pub enum SystemTab {
     Motherboard,
 }
 
+/// What has a unit of its own, and so an axis of its own in a chart of percentages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sensor {
+    Temperature,
+    Power,
+}
+
 /// What the CPU page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CpuConfig {
     pub tab: CpuTab,
     pub chart: ChartConfig,
     pub mode: CpuChartMode,
+    /// How all cores in one chart are drawn.
+    pub core_style: ChartStyle,
     /// Shows a chart of its temperature.
     pub temperature: bool,
+    pub temperature_style: ChartStyle,
+    /// What is in the main chart too, with the axis at the right, rather than in a chart of its own.
+    /// That axis has one unit, so there is only one. Read it with [`Self::beside`].
+    pub beside: Option<Sensor>,
+    /// Shows a chart of the power it uses.
+    pub power: bool,
+    pub power_style: ChartStyle,
     /// Shows a bar for each core.
     pub core_bars: bool,
     /// Says which cores are in deep sleep, in place of their clock.
     pub sleep: bool,
+}
+
+impl CpuConfig {
+    /// What the main chart has beside its lines, if it is shown at all.
+    pub fn beside(&self) -> Option<Sensor> {
+        self.beside.filter(|sensor| match sensor {
+            Sensor::Temperature => self.temperature,
+            Sensor::Power => self.power,
+        })
+    }
+
+    /// Puts a sensor in the main chart, in place of the other one, or takes it out again.
+    pub fn set_beside(&mut self, sensor: Sensor, on: bool) {
+        if on {
+            self.beside = Some(sensor);
+            match sensor {
+                Sensor::Temperature => self.temperature = true,
+                Sensor::Power => self.power = true,
+            }
+        } else if self.beside == Some(sensor) {
+            self.beside = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +339,9 @@ pub struct MemoryConfig {
     pub chart: ChartConfig,
     /// What the chart shows.
     pub metrics: Selection<MemoryMetric>,
+    /// Shows a chart of the power it uses, on the few machines that measure it.
+    pub power: bool,
+    pub power_style: ChartStyle,
     /// Shows the detailed readings, such as faults, swapping and the modules.
     pub advanced: bool,
     pub apps: MemoryAppsConfig,
@@ -357,10 +403,40 @@ pub struct GpuConfig {
     pub metrics: Selection<GpuMetric>,
     /// Shows a chart of its temperature, if it has a sensor.
     pub temperature: bool,
+    pub temperature_style: ChartStyle,
+    /// What is in the main chart too, with the axis at the right, rather than in a chart of its own.
+    /// That axis has one unit, so there is only one. Read it with [`Self::beside`].
+    pub beside: Option<Sensor>,
+    /// Shows a chart of the power it uses, if it has a sensor.
+    pub power: bool,
+    pub power_style: ChartStyle,
     /// Shows a bar for each part of the card, such as 3D and video.
     pub engines: bool,
     /// Shows its connection and what it is.
     pub details: bool,
+}
+
+impl GpuConfig {
+    /// What the main chart has beside its lines, if it is shown at all.
+    pub fn beside(&self) -> Option<Sensor> {
+        self.beside.filter(|sensor| match sensor {
+            Sensor::Temperature => self.temperature,
+            Sensor::Power => self.power,
+        })
+    }
+
+    /// Puts a sensor in the main chart, in place of the other one, or takes it out again.
+    pub fn set_beside(&mut self, sensor: Sensor, on: bool) {
+        if on {
+            self.beside = Some(sensor);
+            match sensor {
+                Sensor::Temperature => self.temperature = true,
+                Sensor::Power => self.power = true,
+            }
+        } else if self.beside == Some(sensor) {
+            self.beside = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +457,7 @@ pub struct DisksConfig {
     pub metrics: Selection<DiskMetric>,
     /// Shows a chart of its temperature, if it is a solid-state disk.
     pub temperature: bool,
+    pub temperature_style: ChartStyle,
     /// Shows how full each volume is.
     pub volumes: bool,
     /// Shows how many requests it gets and how long they take.
@@ -401,6 +478,7 @@ pub struct NetworkConfig {
     pub history: bool,
     /// How the past is divided.
     pub span: TrafficSpan,
+    pub history_style: ChartStyle,
     /// Shows its speed, addresses and totals.
     pub details: bool,
     /// Also offers the adapters that only connect programs of this computer, such as those of
@@ -597,6 +675,8 @@ pub struct SourcesConfig {
     /// Which source is focused, by its file ID (`<id>.toml`). `None` picks the first source.
     pub selected: Option<String>,
     pub chart: ChartConfig,
+    /// How what is only up or down is drawn.
+    pub status_style: ChartStyle,
     /// Shows inline sparklines in the list of all metrics.
     pub sparklines: bool,
 }
@@ -610,12 +690,15 @@ pub struct FailuresConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChartConfig {
-    /// The main one. The rest is also for the chart of the temperature.
+    /// The main one. The rest is also for those of the temperature and
+    /// the power.
     pub shown: bool,
     /// Shows lines at round values and moments, with labels.
     pub grid: bool,
     /// Marks each real sample with a dot.
     pub dots: bool,
+    /// How the main one is drawn.
+    pub style: ChartStyle,
 }
 
 impl Default for ChartConfig {
@@ -624,6 +707,7 @@ impl Default for ChartConfig {
             shown: true,
             grid: true,
             dots: true,
+            style: ChartStyle::Automatic,
         }
     }
 }
@@ -644,6 +728,7 @@ impl Default for AppConfig {
         Self {
             appearance: Appearance::default(),
             smooth_slides: true,
+            chart_span: ChartSpan::Minute,
             show_fps: false,
             expanded_sidebar: true,
             servers: ServersConfig::default(),
@@ -668,7 +753,12 @@ impl Default for AppConfig {
                 tab: CpuTab::Overview,
                 chart: ChartConfig::default(),
                 mode: CpuChartMode::Overall,
+                core_style: ChartStyle::Automatic,
                 temperature: true,
+                temperature_style: ChartStyle::Automatic,
+                beside: None,
+                power: true,
+                power_style: ChartStyle::Automatic,
                 core_bars: true,
                 sleep: true,
             },
@@ -676,6 +766,8 @@ impl Default for AppConfig {
                 tab: MemoryTab::Overview,
                 chart: ChartConfig::default(),
                 metrics: Selection::only(MemoryMetric::Ram),
+                power: true,
+                power_style: ChartStyle::Automatic,
                 advanced: false,
                 apps: MemoryAppsConfig {
                     small: false,
@@ -690,6 +782,10 @@ impl Default for AppConfig {
                 chart: ChartConfig::default(),
                 metrics: Selection::only(GpuMetric::Usage),
                 temperature: true,
+                temperature_style: ChartStyle::Automatic,
+                beside: None,
+                power: true,
+                power_style: ChartStyle::Automatic,
                 engines: true,
                 details: true,
             },
@@ -698,6 +794,7 @@ impl Default for AppConfig {
                 chart: ChartConfig::default(),
                 metrics: Selection::only(DiskMetric::Busy),
                 temperature: true,
+                temperature_style: ChartStyle::Automatic,
                 volumes: true,
                 details: true,
                 health: true,
@@ -708,6 +805,7 @@ impl Default for AppConfig {
                 metrics: Selection::all(),
                 history: true,
                 span: TrafficSpan::Days,
+                history_style: ChartStyle::Bars,
                 details: true,
                 virtual_adapters: false,
             },
@@ -737,6 +835,7 @@ impl Default for AppConfig {
                 tab: SourcesTab::Dashboard,
                 selected: None,
                 chart: ChartConfig::default(),
+                status_style: ChartStyle::Automatic,
                 sparklines: true,
             },
             failures: FailuresConfig { sources: true },

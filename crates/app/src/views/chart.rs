@@ -4,17 +4,17 @@ use gpui::{
     App, Context, Div, Hsla, IntoElement, Pixels, Render, SharedString, Size, Subscription, Window,
     div, prelude::*, px,
 };
-use monitor_core::{CpuHistory, Lines, Metric, Recordable};
+use monitor_core::{CpuHistory, Lines, Metric, Recordable, SensorSamples, Timestamp};
 use monitor_design::{
-    Choice, ClickMenu, Grid, Icon, Series, Sparkline, TabularNumbers, Theme, Track, TypeScaleExt,
-    corner, series_color, type_scale,
+    ChartClass, ChartStyle, Choice, ClickMenu, Grid, Icon, Series, Sparkline, TabularNumbers,
+    Theme, Track, TypeScaleExt, corner, series_color, type_scale,
 };
 
-use super::{amount, page::adaptive};
+use super::{amount, page::adaptive, plot};
 use crate::{
-    config::{AppConfig, ChartConfig},
+    config::{AppConfig, ChartConfig, Sensor},
     format,
-    hub::{Hub, TopicSubscription},
+    hub::{ChartClock, Hub, TopicSubscription},
     selection::Selection,
 };
 
@@ -24,7 +24,6 @@ pub const MIN_CHART_HEIGHT: Pixels = px(120.);
 /// Keeps the drawing out of the rounded corners, which GPUI does not clip to.
 pub const PADDING: Pixels = px(12.);
 const SMALL_PADDING: Pixels = px(6.);
-const SMALL_GRID_SECONDS: usize = 20;
 
 /// The recent past of one thing, wherever it was measured.
 pub struct Measured {
@@ -35,6 +34,7 @@ pub struct Measured {
     pub end: u64,
     /// From one sample to the next.
     pub seconds: usize,
+    pub clock: ChartClock,
 }
 
 impl Measured {
@@ -73,6 +73,7 @@ impl Measured {
             track: self.track,
             end,
             seconds,
+            clock: self.clock,
         }
     }
 }
@@ -88,51 +89,111 @@ pub enum ValueAxis {
     Amount {
         top: f64,
         unit: Option<SharedString>,
+        /// Whether it is so much each second.
+        rate: bool,
     },
 }
 
 impl ValueAxis {
-    fn label(&self, value: usize) -> SharedString {
+    pub const PERCENT: Self = Self::Unit("%");
+    /// What is hotter than 100 °C stays at the top.
+    pub const CELSIUS: Self = Self::Unit(" °C");
+
+    /// What was measured where the chart is this high, in full.
+    pub fn reading(&self, value: f32) -> SharedString {
+        match self {
+            Self::Unit("%") => format::percent(Some(value), 1),
+            Self::Unit(unit) => format!("{value:.0}{unit}").into(),
+            Self::Speed { top } => {
+                format::bytes_per_second((*top as f64 * f64::from(value) / 100.) as u64)
+            }
+            Self::Amount { top, unit, rate } => {
+                let value = top * f64::from(value) / 100.;
+                match rate {
+                    true => amount::per_second(value, unit.as_deref()).into(),
+                    false => amount::long(value, unit.as_deref()).into(),
+                }
+            }
+        }
+    }
+
+    pub fn label(&self, value: usize) -> SharedString {
         match self {
             Self::Unit(unit) => format!("{value}{unit}").into(),
             Self::Speed { top } => {
                 let speed = u128::from(*top) * value as u128 / 100;
                 format!("{}/s", format::round_bytes(speed as u64)).into()
             }
-            Self::Amount { top, unit } => {
+            Self::Amount { top, unit, .. } => {
                 amount::short(top * value as f64 / 100., unit.as_deref()).into()
             }
         }
     }
 }
 
-/// What the grid of a chart says.
+/// What the values and the samples of a chart stand for.
 #[derive(Clone)]
 pub struct Axes {
     pub values: ValueAxis,
-    /// Samples between the vertical lines.
-    pub every: usize,
+    /// Of what is [beside](Series::beside) the main lines.
+    pub right: Option<ValueAxis>,
     /// From one sample to the next.
     pub seconds: usize,
-    /// How long ago so many seconds are. Not "now": in the past, the chart ends at the moment shown.
-    pub age: fn(usize) -> SharedString,
+    pub clock: ChartClock,
 }
 
 impl Axes {
-    /// With a sample every second, like the next one.
-    pub const PERCENT: Self = Self {
-        values: ValueAxis::Unit("%"),
-        every: 10,
-        seconds: 1,
-        age: |seconds| format!("{seconds} s").into(),
+    /// With a sample every `seconds`, unless they are long charts.
+    pub fn new(values: ValueAxis, seconds: usize, clock: ChartClock) -> Self {
+        Self {
+            values,
+            right: None,
+            seconds: clock.seconds(seconds),
+            clock,
+        }
+    }
+
+    /// Samples between the vertical lines.
+    pub fn every(&self) -> usize {
+        amount::samples_between_ages(self.seconds)
+    }
+
+    /// When something was, by how many samples ago: "17:26 · 17 min ago", or a stretch of time, such
+    /// as "14:06–14:12", if a sample is the average of one. In the past, that is before the moment
+    /// shown.
+    pub fn time_label(&self) -> impl Fn(usize) -> SharedString + use<> {
+        let (seconds, clock) = (self.seconds, self.clock);
+        move |samples| time_label(clock, seconds, samples)
+    }
+}
+
+fn time_label(clock: ChartClock, seconds: usize, samples: usize) -> SharedString {
+    let with_seconds = !seconds.is_multiple_of(60);
+    let millis = seconds as u64 * 1000;
+    let time = match clock.slot {
+        None => {
+            let time = clock.latest.0.saturating_sub(samples as u64 * millis);
+            format::time_of_day(Timestamp(time), with_seconds)
+        }
+        Some(_) => {
+            let slot = (clock.latest.0 / millis).saturating_sub(samples as u64);
+            let start = format::time_of_day(Timestamp(slot * millis), with_seconds);
+            // The latest one is not over yet.
+            let end = ((slot + 1) * millis).min(clock.latest.0);
+            let end = format::time_of_day(Timestamp(end), with_seconds);
+            // A minute is one time of day, and so is what has just begun.
+            if seconds == 60 || start == end {
+                start
+            } else {
+                format!("{start}–{end}").into()
+            }
+        }
     };
-    /// What is hotter than 100 °C stays at the top.
-    pub const CELSIUS: Self = Self {
-        values: ValueAxis::Unit(" °C"),
-        every: Self::PERCENT.every,
-        seconds: Self::PERCENT.seconds,
-        age: Self::PERCENT.age,
-    };
+    if samples == 0 {
+        return time;
+    }
+    let word = if clock.is_live { "ago" } else { "before" };
+    format!("{time} · {} {word}", amount::age(samples * seconds)).into()
 }
 
 /// How a metric looks in a chart.
@@ -163,10 +224,24 @@ pub trait PageChart: 'static {
         app: &AppConfig,
     ) -> Option<(&'a Lines<Self::Metric>, u64)>;
 
+    fn style(app: &mut AppConfig) -> &mut ChartStyle;
+
     /// What the percentages are of, if they are not shown as such.
-    fn axes(_: &Self::Snapshot, _: &AppConfig) -> Axes {
-        Axes::PERCENT
+    fn values(_: &Self::Snapshot, _: &AppConfig) -> ValueAxis {
+        ValueAxis::PERCENT
     }
+
+    /// What sensors of the same thing measured, if it can be in this chart too.
+    fn sensors(_: &Self::Snapshot, _: &AppConfig) -> Vec<Beside> {
+        Vec::new()
+    }
+
+    /// The one that is.
+    fn beside(_: &AppConfig) -> Option<Sensor> {
+        None
+    }
+
+    fn set_beside(_: &mut AppConfig, _: Sensor, _: bool) {}
 
     /// The latest value of a metric, for the legend.
     fn reading(snapshot: &Self::Snapshot, app: &AppConfig, metric: Self::Metric) -> SharedString {
@@ -199,16 +274,23 @@ impl<C: PageChart> MetricChart<C> {
 
     pub fn min_height(app: &AppConfig, width: Pixels) -> Pixels {
         let (_, selection) = C::config(app);
-        MIN_CHART_HEIGHT + Legend::height(selection.iter().count(), width) + Legend::GAP
+        let count = selection.iter().count() + usize::from(C::beside(app).is_some());
+        MIN_CHART_HEIGHT + Legend::height(count, width) + Legend::GAP
     }
 
     fn content(&mut self, size: Size<Pixels>, cx: &mut Context<Self>) -> ClickMenu {
         let snapshot = self.snapshot.latest(cx);
+        // An average is not what it is now.
+        let plain = self.snapshot.plain(cx);
+        let clock = self.snapshot.clock(cx);
         let app = cx.global::<AppConfig>();
         let (config, selection) = C::config(app);
         let lines = snapshot
             .as_ref()
             .and_then(|snapshot| C::lines(snapshot, app));
+        let values = snapshot
+            .as_ref()
+            .map_or(ValueAxis::PERCENT, |snapshot| C::values(snapshot, app));
 
         // Alone, a line needs no color of its own and follows the theme.
         let is_alone = selection.iter().count() == 1;
@@ -219,38 +301,45 @@ impl<C: PageChart> MetricChart<C> {
                 series_color(metric.color_slot(), cx)
             }
         };
+        let used = selection.iter().map(Plotted::color_slot);
+        let beside_color = Beside::color(used.filter(|_| !is_alone), cx);
+        let mut sensors = snapshot
+            .as_ref()
+            .map_or_else(Vec::new, |it| C::sensors(it, app));
+        sensors.retain(Beside::is_known);
+        let chosen = C::beside(app);
+        let beside = sensors.iter().find(|it| Some(it.sensor) == chosen);
+        let (beside_line, right) = beside.map(|it| it.plot(beside_color)).unzip();
         let series = lines.map(|(lines, end)| {
             let line = |metric| {
                 let samples = lines.get(metric)?.clone();
-                Some(if is_alone {
+                let line = if is_alone {
                     Series::area(samples, color(metric))
                 } else {
                     Series::line(samples, color(metric))
-                })
+                };
+                let values = values.clone();
+                Some(line.named(metric.label(), move |value| values.reading(value)))
             };
-            (selection.iter().filter_map(line).collect(), end)
+            let series = selection.iter().filter_map(line).chain(beside_line);
+            (series.collect(), end)
         });
-        let legend = Legend::render(
-            selection
-                .iter()
-                .map(|metric| {
-                    let latest = snapshot.as_ref().map(|it| C::reading(it, app, metric));
-                    (
-                        metric.label().into(),
-                        format::or_dash(latest),
-                        color(metric),
-                    )
-                })
-                .collect(),
-            size.width,
-            cx,
-        )
-        // Says that there is more to choose from.
-        .child(
-            Icon::new("chevron-down")
-                .size(Legend::ICON_SIZE)
-                .color(Theme::of(cx).on_secondary_container),
-        );
+        let named = selection.iter().map(|metric| {
+            let latest = plain.as_ref().map(|it| C::reading(it, app, metric));
+            (
+                metric.label().into(),
+                format::or_dash(latest),
+                color(metric),
+            )
+        });
+        let named = named.chain(beside.map(|it| it.legend(beside_color)));
+        let legend = Legend::render(named.collect(), size.width, cx)
+            // Says that there is more to choose from.
+            .child(
+                Icon::new("chevron-down")
+                    .size(Legend::ICON_SIZE)
+                    .color(Theme::of(cx).on_secondary_container),
+            );
         // What is selected can always be turned off, even if this machine does not report it.
         let is_offered = |metric: &C::Metric| {
             selection.contains(*metric)
@@ -271,14 +360,115 @@ impl<C: PageChart> MetricChart<C> {
                     series_color(metric.color_slot(), cx)
                 }))
             });
-        let axes = snapshot
-            .as_ref()
-            .map_or(Axes::PERCENT, |snapshot| C::axes(snapshot, app));
+        let choices = choices.chain(sensors.iter().map(|it| {
+            let is_shown = Some(it.sensor) == chosen;
+            it.choice(is_shown, beside_color, C::set_beside)
+        }));
+        let axes = Axes {
+            right,
+            ..Axes::new(values, 1, clock)
+        };
+        let style = ChartClass::Values.resolve(config.style);
         ClickMenu::new(
             C::NAME,
-            history_chart(series, Some(legend), config, axes, cx),
+            history_chart(series, Some(legend), config, axes, style, cx),
             choices,
         )
+        .styles(ChartClass::Values, style, |style, cx| {
+            AppConfig::update(cx, |app| *C::style(app) = style);
+        })
+    }
+}
+
+pub const TEMPERATURE: &str = "Temperature";
+
+/// What a sensor measured, to be in a chart of something else, with the axis at the right.
+pub struct Beside {
+    pub sensor: Sensor,
+    pub label: &'static str,
+    pub samples: SensorSamples,
+    pub current: Option<f32>,
+}
+
+impl Beside {
+    pub fn temperature(samples: &SensorSamples, current: Option<f32>) -> Self {
+        Self {
+            sensor: Sensor::Temperature,
+            label: TEMPERATURE,
+            samples: samples.clone(),
+            current,
+        }
+    }
+
+    pub fn power(label: &'static str, samples: &SensorSamples, current: Option<f32>) -> Self {
+        Self {
+            sensor: Sensor::Power,
+            label,
+            samples: samples.clone(),
+            current,
+        }
+    }
+
+    /// Whether there is such a sensor, as far as this moment tells.
+    pub fn is_known(&self) -> bool {
+        self.current.is_some() || self.samples.is_known()
+    }
+
+    /// Of its line. `used` has the slots of the other lines, and is empty if there is one that
+    /// follows the theme: then this does too.
+    pub fn color(used: impl Iterator<Item = usize>, cx: &App) -> Hsla {
+        let used: Vec<_> = used.collect();
+        if used.is_empty() {
+            return Theme::of(cx).tertiary;
+        }
+        let free = [1, 7, 6, 5, 4, 3, 2, 0]
+            .into_iter()
+            .find(|slot| !used.contains(slot));
+        series_color(free.unwrap_or(1), cx)
+    }
+
+    /// The line, and its axis.
+    pub fn plot(&self, color: Hsla) -> (Series, ValueAxis) {
+        let samples = &self.samples.samples;
+        let (samples, axis) = match self.sensor {
+            Sensor::Temperature => (samples.clone(), ValueAxis::CELSIUS),
+            Sensor::Power => {
+                let top = amount::nice_top(plot::peak(samples), Some("W"));
+                let axis = ValueAxis::Amount {
+                    top,
+                    unit: Some("W".into()),
+                    rate: false,
+                };
+                (plot::relative_to(top, samples), axis)
+            }
+        };
+        let values = axis.clone();
+        let series = Series::line(samples, color)
+            .named(self.label, move |value| values.reading(value))
+            .beside();
+        (series, axis)
+    }
+
+    pub fn legend(&self, color: Hsla) -> (SharedString, SharedString, Hsla) {
+        let current = match self.sensor {
+            Sensor::Temperature => format::celsius(self.current),
+            Sensor::Power => format::watts(self.current),
+        };
+        (self.label.into(), current, color)
+    }
+
+    /// Puts it in the chart that is clicked, or takes it out again.
+    pub fn choice(
+        &self,
+        is_shown: bool,
+        color: Hsla,
+        set: impl Fn(&mut AppConfig, Sensor, bool) + 'static,
+    ) -> Choice {
+        let sensor = self.sensor;
+        Choice::toggle(self.label, is_shown, move |cx| {
+            AppConfig::update(cx, |app| set(app, sensor, !is_shown));
+        })
+        .color(Some(color))
     }
 }
 
@@ -360,32 +550,40 @@ pub fn history_chart(
     legend: Option<Div>,
     config: ChartConfig,
     axes: Axes,
+    style: ChartStyle,
     cx: &App,
 ) -> Div {
     let track = series.map(|(series, end)| Track::new("lines", series, end));
-    overlaid_chart(track.into_iter().collect(), legend, config, axes, cx)
+    overlaid_chart(track.into_iter().collect(), legend, config, axes, style, cx)
 }
 
 /// Like [`history_chart`], for lines that come from several collectors. Without any track, it is
-/// empty.
+/// empty. `style` is one that the chart has: see [`ChartClass::resolve`].
 pub fn overlaid_chart(
     tracks: Vec<Track>,
     legend: Option<Div>,
     config: ChartConfig,
     axes: Axes,
+    style: ChartStyle,
     cx: &App,
 ) -> Div {
     let scheme = Theme::of(cx);
+    let time_label = axes.time_label();
     let grid = config.grid.then(|| {
+        let every = axes.every();
         let Axes {
             values,
-            every,
+            right,
             seconds,
-            age,
+            ..
         } = axes;
-        let age = move |samples| age(samples * seconds);
+        let age = move |samples| amount::age(samples * seconds);
         let grid = Grid::new(scheme.on_secondary_container, every, age);
-        grid.values(move |value| values.label(value))
+        let grid = grid.values(move |value| values.label(value));
+        match right {
+            Some(right) => grid.right_values(move |value| right.label(value)),
+            None => grid,
+        }
     });
     div()
         .size_full()
@@ -399,8 +597,10 @@ pub fn overlaid_chart(
         .child(div().flex_1().min_h_0().when(!tracks.is_empty(), |chart| {
             chart.child(
                 Sparkline::new("history", tracks, CpuHistory::LEN)
+                    .style(style)
                     .dots(config.dots)
-                    .grid(grid),
+                    .grid(grid)
+                    .readout(time_label),
             )
         }))
 }
@@ -412,12 +612,15 @@ pub fn small_history_chart(
     series: Series,
     end: u64,
     config: ChartConfig,
+    axes: &Axes,
     cx: &App,
 ) -> Div {
     let scheme = Theme::of(cx);
+    // Half as many lines as a large chart has.
+    let every = axes.every() * 2;
     let grid = config
         .grid
-        .then(|| Grid::unlabeled(scheme.on_secondary_container, SMALL_GRID_SECONDS));
+        .then(|| Grid::unlabeled(scheme.on_secondary_container, every));
     div()
         .size_full()
         .p(SMALL_PADDING)
@@ -429,7 +632,9 @@ pub fn small_history_chart(
                 [Track::new("line", [series], end)],
                 CpuHistory::LEN,
             )
-            .grid(grid),
+            .style(ChartClass::Values.resolve(config.style))
+            .grid(grid)
+            .readout(axes.time_label()),
         )
 }
 
@@ -548,6 +753,35 @@ mod tests {
     }
 
     #[test]
+    fn the_time_under_the_pointer_is_a_moment_or_a_stretch() {
+        // Any time zone has the same minutes and seconds as UTC, or half an hour more.
+        let latest = Timestamp(1_800_000_000_000 + 125_000);
+        let label = |slot: Option<u64>, seconds, is_live, samples| {
+            let slot = slot.map(std::time::Duration::from_secs);
+            let clock = ChartClock {
+                latest,
+                slot,
+                is_live,
+            };
+            time_label(clock, seconds, samples).to_string()
+        };
+        let ends = |label: String, end: &str| assert!(label.ends_with(end), "{label}");
+        ends(label(None, 1, true, 0), ":05");
+        ends(label(None, 1, true, 5), ":00 · 5 s ago");
+        ends(label(None, 5, false, 12), ":05 · 1 min before");
+        // A minute is a moment.
+        assert!(!label(Some(60), 60, true, 17).contains('–'));
+        ends(label(Some(60), 60, true, 17), " · 17 min ago");
+        let stretch = label(Some(360), 360, true, 10);
+        assert!(
+            stretch.contains('–') && stretch.ends_with(" · 1 h ago"),
+            "{stretch}"
+        );
+        // The current one ends now.
+        ends(label(Some(15), 15, true, 0), ":05");
+    }
+
+    #[test]
     fn metrics_shown_together_have_different_colors() {
         fn assert_distinct<M: Plotted>(together: impl Fn(M) -> bool) {
             let slots = M::ALL.iter().filter(|metric| together(**metric));
@@ -587,6 +821,7 @@ mod tests {
                 samples: (first..=end).map(|sample| Some(sample as f32)).collect(),
                 end,
                 seconds: 5,
+                clock: ChartClock::default(),
             }
         };
         let joined = line(7).every(15);

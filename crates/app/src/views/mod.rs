@@ -5,6 +5,7 @@ mod appearance;
 mod apps;
 mod board;
 mod chart;
+mod chart_span;
 mod control_menu;
 mod cpu;
 mod disks;
@@ -19,6 +20,8 @@ mod network;
 mod page;
 mod page_menu;
 mod picture_colors;
+mod plot;
+mod power;
 mod process_menu;
 mod process_tree;
 mod processes;
@@ -54,8 +57,8 @@ pub mod testing {
         LoadAverage, LoadFailureSnapshot, MemoryDetails, MemorySnapshot, MetricKind,
         NetworkAdapter, NetworkAdapterInfo, NetworkMetric, NetworkRates, NetworkShare,
         NetworkSnapshot, NetworkTotal, ProcessInfo, ProcessListSnapshot, ProcessState,
-        SourceHealth, SourceMetric, SourceReading, Ssd, SsdHealth, SsdInfo, SsdSnapshot,
-        SystemInfo, SystemSnapshot, Temperatures, Timestamp, TrafficChart, TrafficHistorySnapshot,
+        SensorSamples, SourceHealth, SourceMetric, SourceReading, Ssd, SsdHealth, SsdInfo,
+        SsdSnapshot, SystemInfo, SystemSnapshot, Timestamp, TrafficChart, TrafficHistorySnapshot,
         TrafficKeeper, TrafficSpan, VideoUsage, Volume, VolumeSpace, VramKind,
     };
 
@@ -74,9 +77,16 @@ pub mod testing {
         static RENDERS: RefCell<HashMap<&'static str, usize>> = RefCell::default();
     }
 
-    fn fake_temperatures() -> Temperatures {
-        Temperatures {
+    fn fake_temperatures() -> SensorSamples {
+        SensorSamples {
             samples: [Some(29.), Some(30.)].into(),
+            end: 2,
+        }
+    }
+
+    fn fake_power() -> SensorSamples {
+        SensorSamples {
+            samples: [Some(11.), Some(28.)].into(),
             end: 2,
         }
     }
@@ -125,9 +135,10 @@ pub mod testing {
                         shared: memory,
                         clocks: GpuClocks::default(),
                         temperature_celsius: Some(30.),
-                        power_watts: None,
+                        power_watts: Some(28.),
                     },
                     temperatures: fake_temperatures(),
+                    power: fake_power(),
                     history: [
                         (GpuMetric::Usage, [Some(10.), Some(40.)].into()),
                         (GpuMetric::Render, [Some(5.), Some(40.)].into()),
@@ -262,6 +273,8 @@ pub mod testing {
             total: 16 << 30,
             available: 10 << 30,
             cached: 6 << 30,
+            power_watts: Some(28.),
+            power: fake_power(),
             details: Some(MemoryDetails {
                 free: 4 << 30,
                 anonymous: 5 << 30,
@@ -588,6 +601,7 @@ pub mod testing {
             info: CpuInfo::default().into(),
             sensors: CpuSensors {
                 temperature_celsius: Some(30.),
+                power_watts: Some(28.),
                 ..Default::default()
             },
             usage: Some(CpuUsage {
@@ -609,6 +623,7 @@ pub mod testing {
                 .collect(),
             history_end: 2,
             temperatures: fake_temperatures(),
+            power: fake_power(),
         };
         let processes = (1..=5000)
             .map(|pid| ProcessInfo {

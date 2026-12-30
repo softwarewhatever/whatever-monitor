@@ -19,11 +19,14 @@ use async_channel::{Receiver, Sender};
 use monitor_core::{
     AppListSnapshot, Control, ControlFailure, CpuHistory, CpuSnapshot, DiskSnapshot,
     DockerSnapshot, ExternalSourcesSnapshot, FailureCause, GpuSnapshot, LoadFailureSnapshot,
-    MemorySnapshot, NetworkSnapshot, ProcessListSnapshot, Recordable, SourceProbeResult,
-    SourceSpec, SourcesList, SsdSnapshot, SystemSnapshot, Timestamp, TrafficHistorySnapshot,
+    LongCharts, MemorySnapshot, NetworkSnapshot, ProcessListSnapshot, Recordable,
+    SourceProbeResult, SourceSpec, SourcesList, SsdSnapshot, SystemSnapshot, Timestamp,
+    TrafficHistorySnapshot,
 };
 use monitor_history::Stretch;
-use monitor_protocol::{RawRecord, TrackRecords, decode_owner_snapshot, decode_snapshot};
+use monitor_protocol::{
+    CHARTS_FEATURE, RawRecord, TrackRecords, decode_owner_snapshot, decode_snapshot,
+};
 use monitor_remote::{InstallReason, RemoteEvent, RemoteSession, SshTarget, retry_may_help};
 
 use crate::backend::{
@@ -186,6 +189,9 @@ impl<T: Recordable + Clone> AnyRemoteTopic for RemoteTopic<T> {
     }
 }
 
+/// The long charts of each track.
+type ChartsByName = Vec<(String, LongCharts)>;
+
 #[derive(Default)]
 struct PendingRequests {
     surveys: HashMap<u64, SyncSender<Result<Overview, HistoryError>>>,
@@ -195,6 +201,7 @@ struct PendingRequests {
     delete_source: HashMap<u64, SyncSender<Result<(), SourcesError>>>,
     test_source: HashMap<u64, SyncSender<Result<SourceProbeResult, SourcesError>>>,
     controls: HashMap<u64, SyncSender<Result<(), ControlFailure>>>,
+    charts: HashMap<u64, SyncSender<Result<ChartsByName, HistoryError>>>,
 }
 
 /// What the thread that keeps the connection was told to do.
@@ -220,6 +227,8 @@ struct Link {
     ordered: Condvar,
     state: Mutex<ConnectionState>,
     can_configure_sources: AtomicBool,
+    /// Whether the agent is recent enough to know what long charts are made of.
+    has_charts: AtomicBool,
     history_start: Mutex<Option<Timestamp>>,
     topics: HashMap<TypeId, Box<dyn AnyRemoteTopic>>,
     pending: Mutex<PendingRequests>,
@@ -250,6 +259,7 @@ impl Link {
             ordered: Condvar::new(),
             state: Mutex::new(ConnectionState::Connecting),
             can_configure_sources: AtomicBool::new(false),
+            has_charts: AtomicBool::new(false),
             history_start: Mutex::new(None),
             topics: RemoteBackend::register_topics(),
             pending: Mutex::default(),
@@ -400,11 +410,14 @@ impl Link {
         while let Ok(event) = remote_events.recv_blocking() {
             match event {
                 RemoteEvent::Connected {
+                    tracks,
                     history_start: start,
                     can_configure_sources: can_cfg,
                     ..
                 } => {
                     self.can_configure_sources.store(can_cfg, Ordering::Relaxed);
+                    let has_charts = tracks.iter().any(|track| track == CHARTS_FEATURE);
+                    self.has_charts.store(has_charts, Ordering::Relaxed);
                     *lock(&self.history_start) = start;
                     *connected_at = Some(Instant::now());
                     if !self.set_state(ConnectionState::Connected, events) {
@@ -486,6 +499,11 @@ impl Link {
                 RemoteEvent::ControlResponse { request_id, result } => {
                     if let Some(waiter) = lock(&self.pending).controls.remove(&request_id) {
                         let _ = waiter.send(result);
+                    }
+                }
+                RemoteEvent::ChartsResponse { request_id, charts } => {
+                    if let Some(waiter) = lock(&self.pending).charts.remove(&request_id) {
+                        let _ = waiter.send(Ok(charts));
                     }
                 }
                 RemoteEvent::NeedsInstall { arch, reason } => {
@@ -651,6 +669,9 @@ fn fail_all_pending(pending: &Mutex<PendingRequests>, error: HistoryError) {
     for (_, waiter) in pending.moments.drain() {
         let _ = waiter.send(Err(error.clone()));
     }
+    for (_, waiter) in pending.charts.drain() {
+        let _ = waiter.send(Err(error.clone()));
+    }
     for (_, waiter) in pending.sources_list.drain() {
         let _ = waiter.send(Err(source_err.clone()));
     }
@@ -797,6 +818,42 @@ impl Backend for RemoteBackend {
                 ))
             }
         }
+    }
+
+    fn charts(
+        &self,
+        topics: &[TypeId],
+        to: Timestamp,
+        slot: Duration,
+    ) -> Result<HashMap<TypeId, LongCharts>, HistoryError> {
+        if !self.link.has_charts.load(Ordering::Relaxed) {
+            return Err(HistoryError::Unavailable(
+                "the agent is from before there were long charts".into(),
+            ));
+        }
+        let by_name: HashMap<&str, TypeId> = topics
+            .iter()
+            .filter_map(|id| Some((self.link.topics.get(id)?.name(), *id)))
+            .collect();
+        let tracks = by_name.keys().map(|name| (*name).to_owned()).collect();
+        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = sync_channel(1);
+        lock(&self.link.pending).charts.insert(request_id, tx);
+        let slot_ms = slot.as_millis() as u64;
+        if let Err(error) =
+            self.request(|session| session.request_charts(request_id, tracks, to, slot_ms))
+        {
+            lock(&self.link.pending).charts.remove(&request_id);
+            return Err(HistoryError::Disconnected(error));
+        }
+        let charts = rx.recv_timeout(HISTORY_RPC_TIMEOUT).unwrap_or_else(|_| {
+            lock(&self.link.pending).charts.remove(&request_id);
+            Err(HistoryError::Unavailable("timed out loading charts".into()))
+        })?;
+        let charts = charts.into_iter();
+        Ok(charts
+            .filter_map(|(name, charts)| Some((*by_name.get(name.as_str())?, charts)))
+            .collect())
     }
 
     fn can_configure_sources(&self) -> bool {

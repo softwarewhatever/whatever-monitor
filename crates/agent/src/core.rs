@@ -11,9 +11,10 @@ use std::{
 use async_channel::{Sender, TrySendError};
 use monitor_core::{
     AppListSnapshot, CpuSnapshot, DiskSnapshot, DockerSnapshot, Engine, ExternalSourcesSnapshot,
-    GpuSnapshot, LoadFailureCollector, LoadFailureSnapshot, MemorySnapshot, ProcessListSnapshot,
-    Recordable, SourceProbeResult, SourceSpec, SourcesList, SsdSnapshot, SubscriptionGuard,
-    SystemSnapshot, Timestamp, TopicHandle, TrafficHistorySnapshot, WakeReceiver,
+    GpuSnapshot, LoadFailureCollector, LoadFailureSnapshot, LongCharts, MemorySnapshot,
+    ProcessListSnapshot, Recordable, SourceProbeResult, SourceSpec, SourcesList, SsdSnapshot,
+    SubscriptionGuard, SystemSnapshot, Timestamp, TopicHandle, TrafficHistorySnapshot,
+    WakeReceiver,
 };
 use monitor_history::{Limits, Recorder, Timeline};
 use monitor_linux::{
@@ -38,6 +39,8 @@ trait AnyAgentTopic: Send + Sync {
     fn unsubscribe(&self, client_id: u64);
     fn record_guard(&self) -> SubscriptionGuard;
     fn raw_records(&self, timeline: &Timeline, moment: Timestamp) -> Vec<RawRecord>;
+    /// `None` if its snapshots have no charts.
+    fn charts(&self, timeline: &Timeline, to: Timestamp, slot: Duration) -> Option<LongCharts>;
 }
 
 struct AgentTopic<T> {
@@ -103,6 +106,10 @@ impl<T: Recordable> AnyAgentTopic for AgentTopic<T> {
                 payload,
             })
             .collect()
+    }
+
+    fn charts(&self, timeline: &Timeline, to: Timestamp, slot: Duration) -> Option<LongCharts> {
+        T::HAS_CHARTS.then(|| timeline.charts::<T>(to, slot))
     }
 }
 
@@ -329,6 +336,20 @@ impl AgentCore {
                 })
             })
             .collect()
+    }
+
+    pub fn charts(
+        &self,
+        tracks: &[String],
+        to: Timestamp,
+        slot_ms: u64,
+    ) -> Vec<(String, LongCharts)> {
+        let slot = Duration::from_millis(slot_ms.max(1));
+        let charts = |track: &String| {
+            let charts = self.topics.get(track)?.charts(&self.timeline, to, slot)?;
+            Some((track.clone(), charts))
+        };
+        tracks.iter().filter_map(charts).collect()
     }
 }
 

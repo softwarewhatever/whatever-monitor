@@ -18,7 +18,7 @@ pub use install::{
     target_triple_for_arch, uninstall_agent,
 };
 use monitor_core::{
-    Control, ControlFailure, SourceProbeResult, SourceSpec, SourcesList, Timestamp,
+    Control, ControlFailure, LongCharts, SourceProbeResult, SourceSpec, SourcesList, Timestamp,
 };
 use monitor_protocol::{
     AgentMessage, ClientMessage, PROTOCOL_VERSION, ProtocolError, TrackRecords, read_agent_message,
@@ -121,6 +121,10 @@ pub enum RemoteEvent {
     ControlResponse {
         request_id: u64,
         result: Result<(), ControlFailure>,
+    },
+    ChartsResponse {
+        request_id: u64,
+        charts: Vec<(String, LongCharts)>,
     },
     Disconnected(String),
 }
@@ -350,6 +354,22 @@ impl RemoteSession {
             .ok_or_else(|| "connection closed".to_owned())?;
         write_client_message(stdin, &ClientMessage::RestoreMoment { request_id, moment })
             .map_err(|error| error.to_string())
+    }
+
+    /// Only for an agent that has [`monitor_protocol::CHARTS_FEATURE`] among its tracks.
+    pub fn request_charts(
+        &self,
+        request_id: u64,
+        tracks: Vec<String>,
+        to: Timestamp,
+        slot_ms: u64,
+    ) -> Result<(), String> {
+        self.send_when_connected(&ClientMessage::Charts {
+            request_id,
+            tracks,
+            to,
+            slot_ms,
+        })
     }
 
     pub fn request_list_sources(&self, request_id: u64) -> Result<(), String> {
@@ -597,6 +617,14 @@ fn run_session(
             Ok(Some(AgentMessage::ControlResponse { request_id, result })) => {
                 if tx
                     .send_blocking(RemoteEvent::ControlResponse { request_id, result })
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
+            Ok(Some(AgentMessage::ChartsResponse { request_id, charts })) => {
+                if tx
+                    .send_blocking(RemoteEvent::ChartsResponse { request_id, charts })
                     .is_err()
                 {
                     return Ok(());

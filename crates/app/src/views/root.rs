@@ -11,6 +11,7 @@ use monitor_design::{
 use super::{
     add_server::AddServerDialog,
     appearance::AppearanceDialog,
+    chart_span::{self, ChartSpanBar},
     page_menu::PageMenu,
     rename_server::RenameServerDialog,
     server_menu::ServerMenu,
@@ -47,7 +48,10 @@ impl RootView {
         let rename_server = cx.new(|_| RenameServerDialog::default());
         Self {
             workspace: cx.new(Workspace::new),
-            title_bar: cx.new(|cx| TitleBar::new(APP_NAME, window, cx)),
+            title_bar: {
+                let chart_span = cx.new(ChartSpanBar::new);
+                cx.new(|cx| TitleBar::new(APP_NAME, window, cx).with_extra(chart_span))
+            },
             appearance: cx.new(AppearanceDialog::new),
             add_server: cx.new(AddServerDialog::new),
             page_menu: cx.new(PageMenu::new),
@@ -94,7 +98,12 @@ impl RootView {
                     menu.show(server_id, position, window, cx);
                 });
             })
-            .footer(preferences(self.appearance.clone(), expanded, cx))
+            .footer(preferences(
+                self.appearance.clone(),
+                expanded,
+                !TitleBar::is_needed(window),
+                cx,
+            ))
     }
 }
 
@@ -319,6 +328,7 @@ impl Render for RootView {
 fn preferences(
     appearance: Entity<AppearanceDialog>,
     expanded: bool,
+    with_chart_span: bool,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let config = cx.global::<AppConfig>();
@@ -332,6 +342,9 @@ fn preferences(
             } else {
                 area.gap_0p5()
             }
+        })
+        .when(with_chart_span, |area| {
+            area.child(chart_span::in_sidebar(expanded, cx))
         })
         .child(
             labeled(
@@ -406,6 +419,8 @@ fn labeled(label: &'static str, expanded: bool, control: impl IntoElement, cx: &
 
 #[cfg(test)]
 mod tests {
+    use monitor_core::ChartSpan;
+
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
     use monitor_core::{CpuSnapshot, MemorySnapshot, ProcessListSnapshot, Timestamp};
 
@@ -485,6 +500,34 @@ mod tests {
         // Not on Processes, where the corner of the menu is.
         click("destination-CPU", cx);
         assert!(cx.debug_bounds(ITEM).is_none());
+    }
+
+    #[gpui::test]
+    fn all_charts_can_show_a_longer_time(cx: &mut TestAppContext) {
+        let _app = cx.update(fake_app);
+        cx.update(|cx| AppConfig::update(cx, |app| app.appearance.reduced_motion = true));
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        cx.simulate_resize(size(px(1000.), px(900.)));
+        for expanded in [true, false] {
+            cx.update(|_, cx| {
+                AppConfig::update(cx, |app| {
+                    app.expanded_sidebar = expanded;
+                    app.chart_span = ChartSpan::Minute;
+                });
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("chart-span").is_some());
+        }
+        // Without the slider, a click goes on to the next one.
+        let is_in_sidebar = !cx.update(|window, _| TitleBar::is_needed(window));
+        if is_in_sidebar {
+            let area = cx.debug_bounds("chart-span").unwrap();
+            let button = gpui::point(area.center().x, area.top() + px(16.));
+            cx.simulate_click(button, Modifiers::default());
+            cx.run_until_parked();
+            let span = cx.update(|_, cx| cx.global::<AppConfig>().chart_span);
+            assert_eq!(span, ChartSpan::FiveMinutes);
+        }
     }
 
     #[gpui::test]

@@ -226,10 +226,16 @@ fn blocks_are_filled_from_the_picker(cx: &mut TestAppContext) {
     // Of another scale.
     click("kind-Temperature", cx);
     click("reading-CPU temperature", cx);
-    assert_eq!(lines(0, cx), 1);
-    click("kind-Usage", cx);
-    click("reading-CPU", cx);
-    click("reading-First 3D", cx);
+    assert_eq!(lines(0, cx), 3);
+    click("kind-Temperature", cx);
+    click("kind-Power", cx);
+    assert!(cx.debug_bounds("reading-Memory power").is_some());
+    assert!(cx.debug_bounds("reading-First power").is_some());
+    click("reading-CPU power", cx);
+    assert_eq!(lines(0, cx), 4, "a third unit");
+    click("style-Bars", cx);
+    let style = cx.update(|_, cx| cx.global::<AppConfig>().board.blocks()[0].style());
+    assert_eq!(style, monitor_design::ChartStyle::Bars);
 
     // A click on the chart only closes it.
     let corner = bounds("block-0", cx).origin + point(px(4.), px(4.));
@@ -395,9 +401,15 @@ fn metrics_of_a_source_are_charted_like_any_other(cx: &mut TestAppContext) {
     assert_eq!(lines(0, cx), 2, "it may come back");
     drop(sources);
 
-    // Something else takes the place of it, as it has another scale.
+    // Something else can take the place of it.
     cx.update(|_, cx| {
-        AppConfig::update(cx, |app| app.board.toggle(0, LOCAL_SERVER_ID, Reading::Cpu))
+        AppConfig::update(cx, |app| {
+            app.board.toggle(0, LOCAL_SERVER_ID, Reading::Cpu);
+            let sources = app.board.blocks()[0].lines()[..2].to_vec();
+            for line in sources {
+                app.board.toggle(0, LOCAL_SERVER_ID, line.reading);
+            }
+        });
     });
     cx.run_until_parked();
     assert_eq!(lines(0, cx), 1);

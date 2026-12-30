@@ -8,8 +8,8 @@ use gpui::{
 };
 use monitor_core::{CpuHistory, Recordable};
 use monitor_design::{
-    Destination, IconButton, LAPTOP_ICON, NavMachine, NavRail, RailPreview, Series, Theme,
-    WindowFrame, series_color,
+    ChartClass, ChartStyle, Destination, IconButton, LAPTOP_ICON, NavMachine, NavRail, RailPreview,
+    Series, Theme, WindowFrame, series_color,
 };
 
 use super::{
@@ -243,6 +243,8 @@ fn toggle(expanded: bool, has_room: bool) -> impl IntoElement {
 
 /// What a page has to say in little space.
 pub struct Summary {
+    /// That of the page's chart.
+    pub style: ChartStyle,
     /// Each with the [`series_color`] it has if it is not alone.
     pub lines: Vec<(Arc<[Option<f32>]>, usize)>,
     /// How many samples were ever added to the lines.
@@ -264,6 +266,7 @@ impl Summary {
             None => (Vec::new(), 0),
         };
         Self {
+            style: C::config(app).0.style,
             lines,
             end,
             reading: C::summary(snapshot, app),
@@ -316,7 +319,11 @@ impl<S: Recordable> Render for PagePreview<S> {
         let snapshot = self.snapshot.latest(cx);
         let snapshot = snapshot.filter(|_| !self.is_out_of_time(cx));
         let summary = snapshot.map(|it| (self.summarize)(&it, cx.global::<AppConfig>()));
-        let reading = format::or_dash(summary.as_ref().map(|it| it.reading.clone()));
+        // The last sample of a long chart is an average, and not the current value.
+        let plain = self.snapshot.plain(cx).filter(|_| summary.is_some());
+        let plain = plain.map(|it| (self.summarize)(&it, cx.global::<AppConfig>()));
+        let reading = format::or_dash(plain.map(|it| it.reading));
+        let style = summary.as_ref().map(|it| it.style).unwrap_or_default();
         let series = summary.map(|Summary { lines, end, .. }| {
             let is_alone = lines.len() == 1;
             let series = lines.into_iter().map(|(samples, color)| {
@@ -329,6 +336,7 @@ impl<S: Recordable> Render for PagePreview<S> {
             (series.collect(), end)
         });
         RailPreview::new(self.page.label(), reading, series, CpuHistory::LEN)
+            .style(ChartClass::Values.resolve(style))
     }
 }
 

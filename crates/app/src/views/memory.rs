@@ -1,10 +1,11 @@
 use gpui::{
-    Context, Div, Entity, Hsla, IntoElement, Pixels, Render, SharedString, Size, StyleRefinement,
-    Subscription, Window, div, prelude::*, px,
+    App, Context, Div, Entity, Hsla, IntoElement, Pixels, Render, SharedString, Size,
+    StyleRefinement, Subscription, Window, div, prelude::*, px,
 };
 use monitor_core::{Lines, MemoryBreakdown, MemoryMetric, MemorySnapshot, MemoryTimings};
 use monitor_design::{
-    EmblemState, MetricBar, Segment, SegmentedButtons, StackedBar, Theme, TypeScaleExt, type_scale,
+    ChartStyle, EmblemState, MetricBar, Segment, SegmentedButtons, StackedBar, Theme, TypeScaleExt,
+    type_scale,
 };
 
 use super::{
@@ -12,11 +13,12 @@ use super::{
     hardware_detail,
     memory_apps::MemoryApps,
     page::{Heading, adaptive, detail_tiles, reading, toggle, toggles},
+    power::{POWER, Power, PowerChart, PowerSource},
 };
 use crate::{
     config::{AppConfig, ChartConfig, MemoryConfig, MemoryTab},
     format,
-    hub::{Hub, TopicSubscription},
+    hub::{ChartClock, Hub, TopicSubscription},
     layout::Page,
     selection::Selection,
 };
@@ -30,6 +32,7 @@ pub struct MemoryPage {
     config: MemoryConfig,
     memory: TopicSubscription<MemorySnapshot>,
     chart: Entity<MetricChart<MemoryChart>>,
+    power: Entity<PowerChart<MemoryPower>>,
     bars: Entity<MemoryBars>,
     /// Only while its tab is open.
     apps: Option<Entity<MemoryApps>>,
@@ -57,6 +60,7 @@ impl MemoryPage {
             config,
             memory: cx.global::<Hub>().clone().subscribe(cx),
             chart: cx.new(MetricChart::new),
+            power: cx.new(PowerChart::new),
             bars: cx.new(MemoryBars::new),
             apps: None,
             _config: cx.observe_global::<AppConfig>(|this, cx| {
@@ -152,17 +156,22 @@ impl MemoryPage {
         cx: &gpui::App,
     ) -> impl IntoElement + use<> {
         let config = &self.config;
+        let has_power =
+            snapshot.is_some_and(|memory| memory.power_watts.is_some() || memory.power.is_known());
         let chart_height = MetricChart::<MemoryChart>::min_height(cx.global::<AppConfig>(), width);
         let style = || StyleRefinement::default().w_full();
         page.id("memory")
             .overflow_y_scroll()
-            .child(Self::toggles(config))
+            .child(Self::toggles(config, has_power))
             .when(config.chart.shown, |page| {
                 page.child(
                     self.chart
                         .clone()
                         .cached(style().flex_1().min_h(chart_height)),
                 )
+            })
+            .when(config.power && has_power, |page| {
+                page.child(PowerChart::element(&self.power, !config.chart.shown))
             })
             .child(
                 self.bars
@@ -175,22 +184,23 @@ impl MemoryPage {
             })
     }
 
-    fn toggles(config: &MemoryConfig) -> impl IntoElement + use<> {
+    fn toggles(config: &MemoryConfig, has_power: bool) -> impl IntoElement + use<> {
         let chart = config.chart;
         toggles(
             [toggle("Chart", chart.shown, |app, on| {
                 app.memory.chart.shown = on;
             })]
             .into_iter()
-            // These only change the chart.
+            // These only change the charts.
             .chain(
                 [
                     toggle("Grid", chart.grid, |app, on| app.memory.chart.grid = on),
                     toggle("Dots", chart.dots, |app, on| app.memory.chart.dots = on),
                 ]
                 .into_iter()
-                .filter(|_| chart.shown),
+                .filter(|_| chart.shown || (has_power && config.power)),
             )
+            .chain(has_power.then(|| toggle(POWER, config.power, |app, on| app.memory.power = on)))
             .chain([toggle("Advanced", config.advanced, |app, on| {
                 app.memory.advanced = on;
             })]),
@@ -351,6 +361,41 @@ impl Render for MemoryPage {
     }
 }
 
+/// How much power all modules use.
+pub struct MemoryPower(TopicSubscription<MemorySnapshot>);
+
+impl PowerSource for MemoryPower {
+    const NAME: &'static str = "MemoryPower";
+
+    fn new(cx: &mut Context<PowerChart<Self>>) -> Self {
+        Self(cx.global::<Hub>().clone().subscribe(cx))
+    }
+
+    fn config(app: &AppConfig) -> ChartConfig {
+        ChartConfig {
+            style: app.memory.power_style,
+            ..app.memory.chart
+        }
+    }
+
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.memory.power_style
+    }
+
+    fn clock(&self, cx: &App) -> ChartClock {
+        self.0.clock(cx)
+    }
+
+    fn power(&self, cx: &App) -> Option<Power> {
+        let memory = self.0.latest(cx)?;
+        Some(Power {
+            samples: memory.power.clone(),
+            current: memory.power_watts,
+            label: POWER,
+        })
+    }
+}
+
 impl Plotted for MemoryMetric {
     fn label(self) -> &'static str {
         match self {
@@ -389,6 +434,10 @@ impl PageChart for MemoryChart {
 
     fn selection(app: &mut AppConfig) -> &mut Selection<MemoryMetric> {
         &mut app.memory.metrics
+    }
+
+    fn style(app: &mut AppConfig) -> &mut ChartStyle {
+        &mut app.memory.chart.style
     }
 
     fn lines<'a>(

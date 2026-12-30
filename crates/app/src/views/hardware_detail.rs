@@ -14,7 +14,7 @@ use monitor_design::{
     TabularNumbers, Theme, TypeScaleExt, corner, last_span, type_scale,
 };
 
-use super::page::detail_tiles;
+use super::{gpu::power_label, page::detail_tiles};
 use crate::{
     config::{AppConfig, CpuTab, GpuTab, MemoryTab},
     format,
@@ -383,6 +383,11 @@ pub fn cpu_hardware(snapshot: Option<&CpuSnapshot>, width: Pixels, cx: &App) -> 
         "Temperature",
         sensors.temperature_celsius.map(|c| format!("{c:.0} °C")),
     );
+    push_opt(
+        &mut clocks,
+        "Power",
+        sensors.power_watts.map(|watts| format::watts(Some(watts))),
+    );
 
     let cache_items: Vec<(SharedString, SharedString)> = info
         .caches
@@ -432,7 +437,7 @@ pub fn cpu_hardware(snapshot: Option<&CpuSnapshot>, width: Pixels, cx: &App) -> 
             cx,
         ))
         .children(spec_section(
-            "Clocks & thermals",
+            "Clocks, power & thermals",
             clocks,
             width,
             MIN_TILE_WIDTH,
@@ -623,8 +628,8 @@ pub fn gpu_hardware(gpu: Option<&Gpu>, width: Pixels, cx: &App) -> Div {
     );
     push_opt(
         &mut clocks,
-        "Power draw",
-        readings.power_watts.map(|w| format!("{w:.1} W")),
+        power_label(gpu),
+        readings.power_watts.map(|watts| format::watts(Some(watts))),
     );
 
     container

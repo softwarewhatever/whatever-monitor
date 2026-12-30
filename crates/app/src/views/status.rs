@@ -2,9 +2,13 @@
 
 use gpui::{Pixels, SharedString, Size};
 use monitor_core::SOURCE_HISTORY_LEN;
-use monitor_design::{Health, Status, StatusChart};
+use monitor_design::{ChartClass, ChartStyle, Health, Status, StatusChart};
 
-use super::{amount, chart::Measured};
+use super::{
+    amount,
+    chart::{Axes, Measured, ValueAxis},
+};
+use crate::hub::ChartClock;
 
 /// A metric that says so with 1 or 0.
 pub fn is_up(value: f32) -> bool {
@@ -60,9 +64,26 @@ fn detail(is_up: Option<bool>, samples: &[Option<bool>], seconds: usize) -> Shar
 }
 
 /// `size` is what it has. `seconds` are those from one sample to the next.
-pub fn status_chart(statuses: Vec<Status>, size: Size<Pixels>, seconds: usize) -> StatusChart {
+pub fn status_chart(
+    statuses: Vec<Status>,
+    size: Size<Pixels>,
+    seconds: usize,
+    clock: ChartClock,
+    style: ChartStyle,
+) -> StatusChart {
     let span = amount::age(SOURCE_HISTORY_LEN * seconds);
+    let time = Axes::new(ValueAxis::PERCENT, seconds, clock).time_label();
     StatusChart::new(statuses, size, SOURCE_HISTORY_LEN, format!("over {span}"))
+        .dense(ChartClass::Status.resolve(style) == ChartStyle::Dense)
+        .readout(time, move |samples| amount::age(samples * seconds))
+}
+
+/// What [`status_chart`] needs to show all of them.
+pub fn natural_height(count: usize, width: Pixels, style: ChartStyle) -> Pixels {
+    match ChartClass::Status.resolve(style) {
+        ChartStyle::Dense => StatusChart::dense_height(count),
+        _ => StatusChart::natural_height(count, width),
+    }
 }
 
 #[cfg(test)]
@@ -96,6 +117,7 @@ mod tests {
             samples: [Some(1.), Some(0.), None].into(),
             end: 3,
             seconds: 5,
+            clock: ChartClock::default(),
         };
         let unknown = status("up", "Up", None, Some(&past));
         assert_eq!(unknown.health, Health::Unknown);

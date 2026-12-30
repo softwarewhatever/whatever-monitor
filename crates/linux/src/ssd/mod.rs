@@ -11,7 +11,7 @@ use std::{
 
 use monitor_core::{
     Cadence, Collector, DiskConnection, DiskInfo, DiskKind, Failure, FailureCause, FailureLog,
-    LoadFailure, Ssd, SsdHealth, SsdInfo, SsdSnapshot, Step, TemperatureHistory, Temperatures,
+    LoadFailure, SensorHistory, SensorSamples, Ssd, SsdHealth, SsdInfo, SsdSnapshot, Step,
 };
 
 use crate::{
@@ -27,7 +27,7 @@ pub struct SsdCollector {
     cadence: Cadence,
     /// Also the other disks, with nothing to read.
     drives: Drives<Option<SsdFiles>>,
-    temperatures: TemperatureHistory<SsdInfo>,
+    temperatures: SensorHistory<SsdInfo>,
     failures: FailureLog,
 }
 
@@ -36,7 +36,7 @@ impl SsdCollector {
         Self {
             cadence: Cadence::new(SsdSnapshot::EVERY),
             drives: Drives::default(),
-            temperatures: TemperatureHistory::default(),
+            temperatures: SensorHistory::default(),
             failures: FailureLog::default(),
         }
     }
@@ -156,7 +156,7 @@ impl SsdFiles {
                 let what = format!("Temperature of {name}");
                 sensor.load(what, sensor.thousandths(), failures)
             }),
-            temperatures: Temperatures::default(),
+            temperatures: SensorSamples::default(),
             pcie: self
                 .link
                 .as_ref()
@@ -304,7 +304,7 @@ mod tests {
             }
             .into(),
             temperature_celsius: Some(27.85),
-            temperatures: Temperatures::default(),
+            temperatures: SensorSamples::default(),
             pcie: Some(PcieLinks {
                 current: link(8.),
                 max: link(16.),

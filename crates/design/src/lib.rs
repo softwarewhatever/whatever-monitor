@@ -5,6 +5,7 @@ mod action_menu;
 mod appearance;
 mod assets;
 mod bar_chart;
+mod chart_style;
 mod click_menu;
 mod connected;
 mod emblem;
@@ -15,8 +16,10 @@ mod modal;
 mod morphing_shape;
 mod nav_rail;
 mod picture;
+mod plot_paint;
 mod popover;
 mod progress_bar;
+mod readout;
 mod series_colors;
 mod shape_choice;
 mod shape_gauge;
@@ -41,7 +44,8 @@ pub use assets::{
     RAM_DIMM_IMAGE, RAM_EMPTY_IMAGE, RAM_SODIMM_IMAGE, TILES_ICON,
 };
 pub use bar_chart::{BarChart, BarGroup};
-pub use click_menu::{Choice, ClickMenu};
+pub use chart_style::{ChartClass, ChartStyle};
+pub use click_menu::{Choice, ClickMenu, style_choice};
 pub use connected::{Connected, SEAM, last_span};
 pub use emblem::{Emblem, EmblemState};
 pub use glide::{hold_still, set_smooth_slides};

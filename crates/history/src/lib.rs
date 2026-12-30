@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use monitor_core::{Decoder, Encoder, Recordable, Timestamp, TopicHandle};
+use monitor_core::{Decoder, Encoder, LongCharts, Recordable, Timestamp, TopicHandle};
 
 use store::{Record, Store};
 
@@ -220,6 +220,25 @@ impl Timeline {
             .into_iter()
             .filter_map(|(start, entries)| Some((start, average(entries)?)))
             .collect()
+    }
+
+    /// What the charts of `T` are made of if they end at `to` and each sample is of a `slot`. Reads
+    /// from disk.
+    pub fn charts<T: Recordable>(&self, to: Timestamp, slot: Duration) -> LongCharts {
+        let mut charts = LongCharts::new::<T>(slot);
+        let from = LongCharts::start(to, slot);
+        let slots = self
+            .lock()
+            .samples(T::NAME, from, to, slot, T::RECORDS_PER_SLOT);
+        for entry in slots.into_iter().flat_map(|(_, entries)| entries) {
+            let snapshot = entry
+                .read()
+                .and_then(|payload| T::decode(entry.version, &mut Decoder::new(&payload)));
+            if let Some(snapshot) = snapshot {
+                charts.add(entry.time, snapshot.chart_values());
+            }
+        }
+        charts
     }
 }
 

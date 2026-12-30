@@ -4,28 +4,58 @@ use std::time::Duration;
 
 use crate::{
     AdapterKind, AdapterTraffic, AppInfo, AppListSnapshot, Battery, BatteryState, Chassis,
-    CollectorFailures, CompressedMemory, ContainerInfo, ContainerState, CoreClock, CoreUsage,
-    CpuCache, CpuHistory, CpuInfo, CpuSensors, CpuSnapshot, CpuUsage, Decoder, Disk, DiskActivity,
-    DiskConnection, DiskHistory, DiskInfo, DiskKind, DiskSnapshot, DiskTraffic, Display,
-    DockerSnapshot, DockerStatus, Encoder, ExternalSourcesSnapshot, Failure, FailureCause,
+    CollectorFailures, CompressedMemory, ContainerInfo, ContainerState, CoreClock, CoreHistory,
+    CoreUsage, CpuCache, CpuHistory, CpuInfo, CpuSensors, CpuSnapshot, CpuUsage, Decoder, Disk,
+    DiskActivity, DiskConnection, DiskHistory, DiskInfo, DiskKind, DiskSnapshot, DiskTraffic,
+    Display, DockerSnapshot, DockerStatus, Encoder, ExternalSourcesSnapshot, Failure, FailureCause,
     FirmwareInfo, Gpu, GpuClocks, GpuEngines, GpuHistory, GpuInfo, GpuMemory, GpuReadings,
     GpuSnapshot, History, ImageInfo, KeeperStatus, Lines, LiveApp, LiveContainer, LiveImage,
-    LiveProcess, LoadAverage, LoadFailureSnapshot, MemoryDetails, MemoryHistory, MemoryInfo,
-    MemoryModule, MemoryRates, MemorySlot, MemorySnapshot, MemoryTimings, MetricKind,
-    NetworkAdapter, NetworkAdapterInfo, NetworkHistory, NetworkRates, NetworkShare,
-    NetworkSnapshot, NetworkTotal, PcieLink, PcieLinks, Pressure, ProcessInfo, ProcessListSnapshot,
-    ProcessState, Recordable, SOURCE_HISTORY_LEN, SourceHealth, SourceMetric, SourceReading, Ssd,
-    SsdHealth, SsdInfo, SsdSnapshot, SsdWarning, SystemInfo, SystemSnapshot, TemperatureHistory,
-    Temperatures, Timestamp, TrafficChart, TrafficHistorySnapshot, TrafficKeeper, TrafficPeriod,
-    VideoUsage, Volume, VolumeSpace, VramKind,
+    LiveProcess, LoadAverage, LoadFailureSnapshot, LongCharts, Measured, MemoryDetails,
+    MemoryHistory, MemoryInfo, MemoryModule, MemoryRates, MemorySlot, MemorySnapshot,
+    MemoryTimings, Metric, MetricKind, NetworkAdapter, NetworkAdapterInfo, NetworkHistory,
+    NetworkMetric, NetworkRates, NetworkShare, NetworkSnapshot, NetworkTotal, PcieLink, PcieLinks,
+    Pressure, ProcessInfo, ProcessListSnapshot, ProcessState, Recordable, SOURCE_HISTORY_LEN,
+    SensorHistory, SensorSamples, SourceHealth, SourceMetric, SourceReading, Ssd, SsdHealth,
+    SsdInfo, SsdSnapshot, SsdWarning, SystemInfo, SystemSnapshot, Timestamp, TrafficChart,
+    TrafficHistorySnapshot, TrafficKeeper, TrafficPeriod, VideoUsage, Volume, VolumeSpace,
+    VramKind, is_status_metric,
 };
 
 impl Recordable for CpuSnapshot {
     const NAME: &'static str = "cpu";
     /// Version 1 had no sleep, and 0% for a core whose usage was not known yet.
-    /// Version 3 added extended CPU hardware details.
-    const VERSION: u16 = 3;
+    /// Version 3 added extended CPU hardware details, and version 4 the power.
+    const VERSION: u16 = 4;
     const LOOKBACK: Duration = Duration::from_secs(CpuHistory::LEN as u64);
+
+    const HAS_CHARTS: bool = true;
+
+    fn chart_values(&self) -> Vec<(String, f32)> {
+        let usage = self.usage.iter();
+        let total = usage.clone().map(|usage| ("total".to_owned(), usage.total));
+        let cores = usage.flat_map(|usage| &usage.cores);
+        let cores = cores.filter_map(|core| Some((core_line(core.id), core.usage?)));
+        let temperature = self.sensors.temperature_celsius;
+        let temperature = temperature.map(|celsius| ("temperature".to_owned(), celsius));
+        let power = self.sensors.power_watts;
+        let power = power.map(|watts| ("power".to_owned(), watts));
+        total.chain(cores).chain(temperature).chain(power).collect()
+    }
+
+    fn with_charts(&self, charts: &LongCharts) -> Option<Self> {
+        let cores = self.core_history.iter().map(|core| CoreHistory {
+            id: core.id,
+            samples: charts.means(&core_line(core.id)).unwrap_or_default(),
+        });
+        Some(Self {
+            history: charts.means("total").unwrap_or_default(),
+            core_history: cores.collect(),
+            history_end: charts.end(),
+            temperatures: long_samples(charts, "temperature"),
+            power: long_samples(charts, "power"),
+            ..self.clone()
+        })
+    }
 
     fn encode(&self, out: &mut Encoder) {
         out.option(self.info.model.as_deref(), Encoder::text);
@@ -73,10 +103,13 @@ impl Recordable for CpuSnapshot {
             out.integer(cache.instances.into());
         });
         out.list(&self.info.extensions, |out, ext| out.text(ext));
+
+        // Version 4.
+        out.option(self.sensors.power_watts, Encoder::hundredths);
     }
 
     fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
-        if !(1..=3).contains(&version) {
+        if !(1..=4).contains(&version) {
             return None;
         }
         let mut info = CpuInfo {
@@ -85,7 +118,7 @@ impl Recordable for CpuSnapshot {
             threads: input.small_integer()?,
             ..Default::default()
         };
-        let sensors = CpuSensors {
+        let mut sensors = CpuSensors {
             clocks: input.list(|input| {
                 Some(CoreClock {
                     id: input.small_integer()?,
@@ -94,6 +127,7 @@ impl Recordable for CpuSnapshot {
             })?,
             limit_mhz: input.option(Decoder::hundredths)?,
             temperature_celsius: input.option(Decoder::celsius)?,
+            power_watts: None,
         };
         let usage = input.option(|input| {
             Some(CpuUsage {
@@ -144,6 +178,9 @@ impl Recordable for CpuSnapshot {
             })?;
             info.extensions = input.list(|input| input.text().map(str::to_owned))?;
         }
+        if version >= 4 {
+            sensors.power_watts = input.option(Decoder::hundredths)?;
+        }
         Some(Self {
             info: info.into(),
             sensors,
@@ -151,22 +188,27 @@ impl Recordable for CpuSnapshot {
             history: [].into(),
             core_history: Vec::new(),
             history_end: 0,
-            temperatures: Temperatures::default(),
+            temperatures: SensorSamples::default(),
+            power: SensorSamples::default(),
         })
     }
 
     fn restore(records: Vec<(Timestamp, Self)>) -> Option<Self> {
         let history: CpuHistory = rebuild_history(&records, |record| record.usage.clone());
-        let temperatures: TemperatureHistory<_> =
+        let temperatures: SensorHistory<_> =
             // Only where there is usage, so that their charts line up.
             rebuild_history(&records, |record| {
                 record.usage.as_ref().map(|_| record.measured_temperatures())
             });
+        let power: SensorHistory<_> = rebuild_history(&records, |record| {
+            record.usage.as_ref().map(|_| record.measured_power())
+        });
         let (_, mut snapshot) = records.into_iter().next_back()?;
         snapshot.history = history.total();
         snapshot.core_history = history.cores();
         snapshot.history_end = history.end();
         snapshot.set_temperatures(&temperatures);
+        snapshot.set_power(&power);
         Some(snapshot)
     }
 }
@@ -174,9 +216,27 @@ impl Recordable for CpuSnapshot {
 impl Recordable for MemorySnapshot {
     const NAME: &'static str = "memory";
     /// Version 1 had only the sizes, version 2 added the details, version 3 added module info,
-    /// pressure, compression, and rates, and version 4 added full per-slot details.
-    const VERSION: u16 = 4;
+    /// pressure, compression, and rates, version 4 added full per-slot details, and version 5 the
+    /// power.
+    const VERSION: u16 = 5;
     const LOOKBACK: Duration = Duration::from_secs(MemoryHistory::LEN as u64);
+
+    const HAS_CHARTS: bool = true;
+
+    fn chart_values(&self) -> Vec<(String, f32)> {
+        let measured = self.measured().unwrap_or_default();
+        let power = self.power_watts.map(|watts| ("power".to_owned(), watts));
+        metric_values("memory", measured).chain(power).collect()
+    }
+
+    fn with_charts(&self, charts: &LongCharts) -> Option<Self> {
+        Some(Self {
+            history: long_lines(charts, "memory"),
+            history_end: charts.end(),
+            power: long_samples(charts, "power"),
+            ..self.clone()
+        })
+    }
 
     fn encode(&self, out: &mut Encoder) {
         out.integer(self.total);
@@ -248,10 +308,13 @@ impl Recordable for MemorySnapshot {
                 encode_memory_module_extra(out, module);
             });
         });
+
+        // Version 5.
+        out.option(self.power_watts, Encoder::hundredths);
     }
 
     fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
-        if !(1..=4).contains(&version) {
+        if !(1..=5).contains(&version) {
             return None;
         }
         let mut snapshot = Self {
@@ -332,15 +395,22 @@ impl Recordable for MemorySnapshot {
                 })
             })?;
         }
+        if version >= 5 {
+            snapshot.power_watts = input.option(Decoder::hundredths)?;
+        }
         snapshot.info = info.into();
         Some(snapshot)
     }
 
     fn restore(records: Vec<(Timestamp, Self)>) -> Option<Self> {
         let history: MemoryHistory = rebuild_history(&records, Self::measured);
+        let power: SensorHistory<_> = rebuild_history(&records, |record| {
+            record.measured().map(|_| record.measured_power())
+        });
         let (_, mut snapshot) = records.into_iter().next_back()?;
         snapshot.history = history.metrics();
         snapshot.history_end = history.end();
+        snapshot.set_power(&power);
         Some(snapshot)
     }
 }
@@ -430,6 +500,29 @@ impl Recordable for GpuSnapshot {
     /// Version 2 added the kind of memory, version 3 added extended GPU details and power draw.
     const VERSION: u16 = 3;
     const LOOKBACK: Duration = Duration::from_secs(GpuHistory::LEN as u64);
+
+    const HAS_CHARTS: bool = true;
+
+    fn chart_values(&self) -> Vec<(String, f32)> {
+        let metrics = self.measured().into_iter();
+        let metrics = metrics.flat_map(|(gpu, measured)| metric_values(&gpu.address, measured));
+        let temperatures = self.measured_temperatures().into_iter();
+        let temperatures = temperatures.map(|(gpu, celsius)| (gpu_heat(&gpu), celsius));
+        let power = self.measured_power().into_iter();
+        let power = power.map(|(gpu, watts)| (gpu_power(&gpu), watts));
+        metrics.chain(temperatures).chain(power).collect()
+    }
+
+    fn with_charts(&self, charts: &LongCharts) -> Option<Self> {
+        let mut snapshot = self.clone();
+        for gpu in &mut snapshot.gpus {
+            gpu.history = long_lines(charts, &gpu.info.address);
+            gpu.temperatures = long_samples(charts, &gpu_heat(&gpu.info));
+            gpu.power = long_samples(charts, &gpu_power(&gpu.info));
+        }
+        snapshot.history_end = charts.end();
+        Some(snapshot)
+    }
 
     fn encode(&self, out: &mut Encoder) {
         out.list(&self.gpus, |out, gpu| {
@@ -566,7 +659,8 @@ impl Recordable for GpuSnapshot {
                 pcie,
                 readings,
                 history: Lines::default(),
-                temperatures: Temperatures::default(),
+                temperatures: SensorSamples::default(),
+                power: SensorSamples::default(),
             })
         })?;
         Some(Self {
@@ -577,11 +671,14 @@ impl Recordable for GpuSnapshot {
 
     fn restore(records: Vec<(Timestamp, Self)>) -> Option<Self> {
         let history: GpuHistory = rebuild_history(&records, |record| Some(record.measured()));
-        let temperatures: TemperatureHistory<_> =
+        let temperatures: SensorHistory<_> =
             rebuild_history(&records, |record| Some(record.measured_temperatures()));
+        let power: SensorHistory<_> =
+            rebuild_history(&records, |record| Some(record.measured_power()));
         let (_, mut snapshot) = records.into_iter().next_back()?;
         snapshot.set_history(&history);
         snapshot.set_temperatures(&temperatures);
+        snapshot.set_power(&power);
         Some(snapshot)
     }
 }
@@ -590,6 +687,24 @@ impl Recordable for DiskSnapshot {
     const NAME: &'static str = "disk";
     const VERSION: u16 = 1;
     const LOOKBACK: Duration = Duration::from_secs(DiskHistory::LEN as u64);
+
+    const HAS_CHARTS: bool = true;
+
+    fn chart_values(&self) -> Vec<(String, f32)> {
+        let metrics = self.measured().into_iter();
+        metrics
+            .flat_map(|(disk, measured)| metric_values(&disk_line(&disk), measured))
+            .collect()
+    }
+
+    fn with_charts(&self, charts: &LongCharts) -> Option<Self> {
+        let mut snapshot = self.clone();
+        for disk in &mut snapshot.disks {
+            disk.history = long_lines(charts, &disk_line(&disk.info));
+        }
+        snapshot.history_end = charts.end();
+        Some(snapshot)
+    }
 
     fn encode(&self, out: &mut Encoder) {
         out.list(&self.disks, |out, disk| {
@@ -678,7 +793,24 @@ impl Recordable for SsdSnapshot {
     /// All of them, so that the chart of the temperature is the same in the past.
     const RECORD_EVERY: Duration = Self::EVERY;
     const LOOKBACK: Duration =
-        Duration::from_secs(Self::EVERY.as_secs() * TemperatureHistory::<SsdInfo>::LEN as u64);
+        Duration::from_secs(Self::EVERY.as_secs() * SensorHistory::<SsdInfo>::LEN as u64);
+
+    const HAS_CHARTS: bool = true;
+
+    fn chart_values(&self) -> Vec<(String, f32)> {
+        let temperatures = self.measured_temperatures().into_iter();
+        temperatures
+            .map(|(ssd, celsius)| (ssd_line(&ssd), celsius))
+            .collect()
+    }
+
+    fn with_charts(&self, charts: &LongCharts) -> Option<Self> {
+        let mut snapshot = self.clone();
+        for ssd in &mut snapshot.ssds {
+            ssd.temperatures = long_samples(charts, &ssd_line(&ssd.info));
+        }
+        Some(snapshot)
+    }
 
     fn encode(&self, out: &mut Encoder) {
         out.list(&self.ssds, |out, ssd| {
@@ -732,7 +864,7 @@ impl Recordable for SsdSnapshot {
             Some(Ssd {
                 info: info.into(),
                 temperature_celsius: input.option(Decoder::celsius)?,
-                temperatures: Temperatures::default(),
+                temperatures: SensorSamples::default(),
                 pcie: input.option(decode_links)?,
                 health: input.option(|input| {
                     Some(SsdHealth {
@@ -754,7 +886,7 @@ impl Recordable for SsdSnapshot {
     }
 
     fn restore(records: Vec<(Timestamp, Self)>) -> Option<Self> {
-        let temperatures: TemperatureHistory<_> =
+        let temperatures: SensorHistory<_> =
             rebuild_history(&records, |record| Some(record.measured_temperatures()));
         let (_, mut snapshot) = records.into_iter().next_back()?;
         snapshot.set_temperatures(&temperatures);
@@ -792,6 +924,60 @@ fn decode_links(input: &mut Decoder) -> Option<PcieLinks> {
         current: link()?,
         max: link()?,
     })
+}
+
+fn core_line(id: u32) -> String {
+    format!("core {id}")
+}
+
+fn gpu_heat(gpu: &GpuInfo) -> String {
+    format!("{} temperature", gpu.address)
+}
+
+fn gpu_power(gpu: &GpuInfo) -> String {
+    format!("{} power", gpu.address)
+}
+
+fn disk_line(disk: &DiskInfo) -> String {
+    let model = disk.model.as_deref().unwrap_or_default();
+    format!("{} {model} {}", disk.name, disk.size)
+}
+
+fn ssd_line(ssd: &SsdInfo) -> String {
+    let firmware = ssd.firmware.as_deref().unwrap_or_default();
+    format!("{} {firmware}", ssd.name)
+}
+
+fn adapter_line(adapter: &NetworkAdapterInfo, metric: NetworkMetric) -> String {
+    let model = adapter.model.as_deref().unwrap_or_default();
+    format!("{} {model} {metric:?}", adapter.name)
+}
+
+fn source_line(source: &str, metric: &SourceMetric) -> String {
+    format!("{source} {}", metric.series_key())
+}
+
+/// The long chart values of the metrics of `device`.
+fn metric_values<M: Metric>(
+    device: &str,
+    measured: Measured<M>,
+) -> impl Iterator<Item = (String, f32)> + use<M> {
+    let device = device.to_owned();
+    let measured = measured.into_iter();
+    measured.map(move |(metric, value)| (format!("{device} {metric:?}"), value))
+}
+
+/// What [`metric_values`] became.
+fn long_lines<M: Metric>(charts: &LongCharts, device: &str) -> Lines<M> {
+    let line = |metric: &M| Some((*metric, charts.means(&format!("{device} {metric:?}"))?));
+    M::ALL.iter().filter_map(line).collect()
+}
+
+fn long_samples(charts: &LongCharts, line: &str) -> SensorSamples {
+    SensorSamples {
+        samples: charts.means(line).unwrap_or_default(),
+        end: charts.end(),
+    }
 }
 
 /// The chart as it was at the last record, with a gap wherever nothing was recorded for a while.
@@ -960,8 +1146,9 @@ impl Recordable for ProcessListSnapshot {
 
 impl Recordable for SystemSnapshot {
     const NAME: &'static str = "system";
-    /// Version 2 added extended motherboard, system, chassis, and firmware release details.
-    const VERSION: u16 = 2;
+    /// Version 2 added extended motherboard, system, chassis, and firmware release details, and
+    /// version 3 the power of the batteries.
+    const VERSION: u16 = 3;
     /// It changes slowly.
     const RECORD_EVERY: Duration = Duration::from_secs(10);
 
@@ -1057,10 +1244,15 @@ impl Recordable for SystemSnapshot {
             out.option(text.as_deref(), Encoder::text);
         }
         out.option(*pci_devices_count, |out, count| out.integer(count.into()));
+
+        // Version 3, in the order of the batteries.
+        for battery in &self.batteries {
+            out.option(battery.power_watts, Encoder::hundredths);
+        }
     }
 
     fn decode(version: u16, input: &mut Decoder) -> Option<Self> {
-        if !(1..=2).contains(&version) {
+        if !(1..=3).contains(&version) {
             return None;
         }
         let opt_text = |input: &mut Decoder| input.option(|input| input.text().map(str::to_owned));
@@ -1105,13 +1297,14 @@ impl Recordable for SystemSnapshot {
                 diagonal_inches: input.option(Decoder::hundredths)?,
             })
         })?;
-        let batteries = input.list(|input| {
+        let mut batteries = input.list(|input| {
             Some(Battery {
                 name: input.text()?.to_owned(),
                 charge: input.option(Decoder::hundredths)?,
                 state: input.option(|input| BatteryState::from_label(input.text()?))?,
                 health: input.option(Decoder::hundredths)?,
                 cycles: input.option(Decoder::small_integer)?,
+                power_watts: None,
             })
         })?;
         if version >= 2 {
@@ -1127,6 +1320,11 @@ impl Recordable for SystemSnapshot {
             info.chipset = opt_text(input)?;
             info.firmware.release = opt_text(input)?;
             info.pci_devices_count = input.option(Decoder::small_integer)?;
+        }
+        if version >= 3 {
+            for battery in &mut batteries {
+                battery.power_watts = input.option(Decoder::hundredths)?;
+            }
         }
         Some(Self {
             info: info.into(),
@@ -1144,6 +1342,33 @@ impl Recordable for NetworkSnapshot {
     /// All of them, so that the chart is the same in the past. An adapter takes about 50 bytes.
     const RECORD_EVERY: Duration = Duration::from_secs(1);
     const LOOKBACK: Duration = Duration::from_secs(NetworkHistory::LEN as u64);
+
+    const HAS_CHARTS: bool = true;
+
+    fn chart_values(&self) -> Vec<(String, f32)> {
+        let adapters = self.measured().into_iter();
+        adapters
+            .flat_map(|(adapter, rates)| {
+                let rate = |metric: &NetworkMetric| {
+                    (adapter_line(&adapter, *metric), metric.of(rates) as f32)
+                };
+                NetworkMetric::ALL.iter().map(rate).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn with_charts(&self, charts: &LongCharts) -> Option<Self> {
+        let mut snapshot = self.clone();
+        for adapter in &mut snapshot.adapters {
+            let rates = NetworkMetric::ALL.iter().filter_map(|metric| {
+                let rates = charts.means(&adapter_line(&adapter.info, *metric))?;
+                Some((*metric, rates))
+            });
+            adapter.chart = TrafficChart::of_rates(rates.collect());
+        }
+        snapshot.history_end = charts.end();
+        Some(snapshot)
+    }
 
     fn encode(&self, out: &mut Encoder) {
         out.list(&self.adapters, |out, adapter| {
@@ -1528,6 +1753,39 @@ impl Recordable for ExternalSourcesSnapshot {
     const RECORD_EVERY: Duration = Duration::from_secs(5);
     const LOOKBACK: Duration = Duration::from_secs(300);
 
+    const HAS_CHARTS: bool = true;
+    /// Something may have been down for only a few of them.
+    const RECORDS_PER_SLOT: usize = 60;
+
+    fn chart_values(&self) -> Vec<(String, f32)> {
+        let sources = self.sources.iter();
+        sources
+            .flat_map(|source| {
+                let metrics = source.metrics.iter();
+                metrics.filter_map(|metric| {
+                    Some((source_line(&source.id, metric), metric.plot_value()?))
+                })
+            })
+            .collect()
+    }
+
+    fn with_charts(&self, charts: &LongCharts) -> Option<Self> {
+        let mut snapshot = self.clone();
+        for source in &mut snapshot.sources {
+            for metric in &mut source.metrics {
+                let line = source_line(&source.id, metric);
+                let samples = if is_status_metric(&metric.name) {
+                    charts.lowest(&line)
+                } else {
+                    charts.means(&line)
+                };
+                metric.history = samples.unwrap_or_default();
+                metric.history_end = charts.end();
+            }
+        }
+        Some(snapshot)
+    }
+
     fn encode(&self, out: &mut Encoder) {
         out.list(&self.sources, |out, source| {
             out.text(&source.id);
@@ -1704,7 +1962,7 @@ impl Recordable for ExternalSourcesSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use super::*;
     use crate::{
@@ -1741,6 +1999,38 @@ mod tests {
         decoded
     }
 
+    #[test]
+    fn long_charts_take_the_place_of_the_last_minute() {
+        const SLOT: Duration = Duration::from_secs(60);
+        let mut charts = LongCharts::new::<CpuSnapshot>(SLOT);
+        let measured = |total, celsius| {
+            let mut cpu = cpu(Some(total));
+            cpu.sensors.temperature_celsius = Some(celsius);
+            cpu.core_history = vec![CoreHistory {
+                id: 1,
+                samples: [].into(),
+            }];
+            cpu
+        };
+        for (second, usage, celsius) in [(0, 10., 40.), (30, 30., 50.), (125, 80., 60.)] {
+            let snapshot = measured(usage, celsius);
+            charts.add(Timestamp(second * 1000), snapshot.chart_values());
+        }
+        let plain = measured(80., 60.);
+        let long = plain.with_charts(&charts).unwrap();
+        let last = |samples: &[Option<f32>]| samples[samples.len() - 3..].to_vec();
+        assert_eq!(long.history.len(), 3, "since the first one");
+        assert_eq!(last(&long.history), [Some(20.), None, Some(80.)]);
+        let celsius = &long.temperatures.samples;
+        assert_eq!(last(celsius), [Some(45.), None, Some(60.)]);
+        let watts = &long.power.samples;
+        assert_eq!(last(watts), [Some(28.5), None, Some(28.5)]);
+        let core = long.core_history.iter().find(|core| core.id == 1).unwrap();
+        assert_eq!(last(&core.samples), [Some(99.5), None, Some(99.5)]);
+        // What it is now is not an average.
+        assert_eq!(long.usage, plain.usage);
+    }
+
     fn cpu(total: Option<f32>) -> CpuSnapshot {
         CpuSnapshot {
             info: CpuInfo {
@@ -1774,6 +2064,7 @@ mod tests {
                 clocks: vec![CoreClock { id: 1, mhz: 3700. }],
                 limit_mhz: Some(4673.82),
                 temperature_celsius: None,
+                power_watts: Some(28.5),
             },
             usage: total.map(|total| CpuUsage {
                 total,
@@ -1798,7 +2089,8 @@ mod tests {
             history: [].into(),
             core_history: Vec::new(),
             history_end: 0,
-            temperatures: Temperatures::default(),
+            temperatures: SensorSamples::default(),
+            power: SensorSamples::default(),
         }
     }
 
@@ -1823,6 +2115,7 @@ mod tests {
         });
         let old = old.into_bytes();
         let mut expected = cpu(Some(12.25));
+        expected.sensors.power_watts = None;
         expected.info = CpuInfo {
             model: Some("Chip".into()),
             cores: 1,
@@ -1950,8 +2243,10 @@ mod tests {
                 swapped_in: 17,
                 swapped_out: 18,
             }),
+            power_watts: Some(4.75),
             history: Lines::default(),
             history_end: 0,
+            power: SensorSamples::default(),
         };
         assert_eq!(round_trip(&memory), memory);
         assert_eq!(
@@ -2382,7 +2677,7 @@ mod tests {
             }
             .into(),
             temperature_celsius: None,
-            temperatures: Temperatures::default(),
+            temperatures: SensorSamples::default(),
             pcie: Some(PcieLinks {
                 current: link(8., 2),
                 max: link(16., 4),
@@ -2431,7 +2726,7 @@ mod tests {
         T::restore(snapshots.into_iter().map(record).collect()).unwrap()
     }
 
-    fn rounded(temperatures: &Temperatures) -> Vec<Option<f32>> {
+    fn rounded(temperatures: &SensorSamples) -> Vec<Option<f32>> {
         let samples = temperatures.samples.iter();
         samples.map(|sample| sample.map(f32::round)).collect()
     }
@@ -2549,6 +2844,7 @@ mod tests {
                     state: Some(state),
                     health: Some(91.5),
                     cycles: Some(312),
+                    power_watts: Some(12.25),
                 })
                 .into(),
         };
@@ -2797,6 +3093,34 @@ mod tests {
         assert_eq!(*restored.history, [Some(10.), Some(20.), None, Some(30.)]);
         assert_eq!(restored.core_history[0].id, 1);
         assert_eq!(restored.core_history[0].samples.len(), 4);
+        let power = [Some(28.5), Some(28.5), None, Some(28.5)];
+        assert_eq!(*restored.power.samples, power);
+    }
+
+    #[test]
+    fn what_was_recorded_before_the_power_still_decodes() {
+        /// `powers` is how many come last, each a single byte when it is not known.
+        fn before_the_power<T: Recordable>(snapshot: &T, powers: usize) -> T {
+            let mut encoder = Encoder::default();
+            snapshot.encode(&mut encoder);
+            let bytes = encoder.into_bytes();
+            let old = &bytes[..bytes.len() - powers];
+            T::decode(T::VERSION - 1, &mut Decoder::new(old)).unwrap()
+        }
+        let mut cpu = cpu(Some(10.));
+        cpu.sensors.power_watts = None;
+        let decoded = before_the_power(&cpu, 1);
+        assert_eq!((decoded.sensors, decoded.info), (cpu.sensors, cpu.info));
+        let memory = MemorySnapshot {
+            total: 100,
+            ..Default::default()
+        };
+        assert_eq!(before_the_power(&memory, 1), memory);
+        let system = SystemSnapshot {
+            batteries: vec![Battery::default(), Battery::default()],
+            ..Default::default()
+        };
+        assert_eq!(before_the_power(&system, 2), system);
     }
 
     #[test]
@@ -2831,6 +3155,7 @@ mod tests {
         let used = |used: u64| MemorySnapshot {
             total: 100,
             available: 100 - used,
+            power_watts: (used != 20).then_some(4.),
             ..Default::default()
         };
         let restored = MemorySnapshot::restore(vec![
@@ -2844,6 +3169,7 @@ mod tests {
         let ram = restored.history.get(MemoryMetric::Ram).unwrap();
         assert_eq!(**ram, [Some(10.), Some(20.), None, Some(30.)]);
         assert_eq!(restored.history_end, 4);
+        assert_eq!(*restored.power.samples, [Some(4.), None, None, Some(4.)]);
     }
 
     #[test]

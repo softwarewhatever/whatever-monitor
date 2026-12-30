@@ -11,8 +11,8 @@ use monitor_core::{
     TrafficHistorySnapshot, TrafficKeeper, TrafficPeriod, TrafficSpan,
 };
 use monitor_design::{
-    BarChart, BarGroup, Button, Icon, SEAM, Segment, SegmentedButtons, TabularNumbers, Theme,
-    TypeScaleExt, corner, series_color, type_scale,
+    BarChart, BarGroup, Button, ChartClass, ChartStyle, ClickMenu, Icon, SEAM, Segment,
+    SegmentedButtons, TabularNumbers, Theme, TypeScaleExt, corner, series_color, type_scale,
 };
 
 use super::chosen;
@@ -329,7 +329,10 @@ impl TrafficBars {
         let scheme = Theme::of(cx);
         let metrics = [NetworkMetric::Received, NetworkMetric::Sent];
         let colors = metrics.map(|metric| series_color(metric.color_slot(), cx));
-        let top = top(periods);
+        let class = ChartClass::Totals;
+        let style = class.resolve(config.history_style);
+        let is_stacked = style == ChartStyle::Stacked;
+        let top = top(periods, is_stacked);
         let total = sum(periods);
         let amounts = metrics.map(|metric| total.map(|total| amount(metric, total)));
         let legend = metrics.into_iter().zip(colors).zip(amounts);
@@ -346,8 +349,7 @@ impl TrafficBars {
                         .child(format::or_dash(amount.map(format::bytes))),
                 )
         });
-        div()
-            .debug_selector(|| "traffic-bars".into())
+        let chart = div()
             .size_full()
             .p(Self::PADDING)
             .rounded(corner::L)
@@ -375,9 +377,13 @@ impl TrafficBars {
                         colors,
                         scheme.on_secondary_container,
                     )
+                    .stacked(is_stacked)
                     .marks([0, 1, 2, 3, 4].map(|quarter| format::round_bytes(top / 4 * quarter))),
                 ),
-            )
+            );
+        ClickMenu::new("traffic-bars", chart, []).styles(class, style, |style, cx| {
+            AppConfig::update(cx, |app| app.network.history_style = style);
+        })
     }
 }
 
@@ -397,10 +403,14 @@ fn amount(metric: NetworkMetric, total: NetworkTotal) -> u64 {
 }
 
 /// What the top of the chart stands for. A power of two, so that its quarters are round numbers.
-fn top(periods: &[TrafficPeriod]) -> u64 {
+fn top(periods: &[TrafficPeriod], is_stacked: bool) -> u64 {
     const MIN: u64 = 1 << 20;
     let totals = periods.iter().filter_map(|period| period.traffic);
-    let peak = totals.map(|total| total.received.max(total.sent)).max();
+    let height = |total: NetworkTotal| match is_stacked {
+        true => total.received.saturating_add(total.sent),
+        false => total.received.max(total.sent),
+    };
+    let peak = totals.map(height).max();
     let top = peak.unwrap_or_default().checked_next_power_of_two();
     top.unwrap_or(u64::MAX).max(MIN)
 }
@@ -457,12 +467,14 @@ mod tests {
 
     #[test]
     fn the_top_of_the_chart_is_above_every_bar() {
-        assert_eq!(top(&[]), 1 << 20);
+        assert_eq!(top(&[], false), 1 << 20);
         assert_eq!(
-            top(&[period(Some((5 << 20, 9 << 20))), period(None)]),
+            top(&[period(Some((5 << 20, 9 << 20))), period(None)], false),
             16 << 20
         );
-        assert_eq!(top(&[period(Some((16 << 20, 0)))]), 16 << 20);
-        assert_eq!(top(&[period(Some((u64::MAX, 0)))]), u64::MAX);
+        let both = [period(Some((9 << 20, 9 << 20)))];
+        assert_eq!((top(&both, false), top(&both, true)), (16 << 20, 32 << 20));
+        assert_eq!(top(&[period(Some((16 << 20, 0)))], false), 16 << 20);
+        assert_eq!(top(&[period(Some((u64::MAX, 9)))], true), u64::MAX);
     }
 }

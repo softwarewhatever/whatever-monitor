@@ -10,9 +10,9 @@ use std::{
 
 use async_channel::Receiver;
 use monitor_core::{
-    Collector, Control, ControlFailure, CpuSnapshot, Engine, LoadFailureRegister, Recordable,
-    SourceProbeResult, SourceSpec, SourcesList, SubscriptionGuard, Timestamp, TopicHandle,
-    WakeReceiver,
+    Collector, Control, ControlFailure, CpuSnapshot, Engine, LoadFailureRegister, LongCharts,
+    Recordable, SourceProbeResult, SourceSpec, SourcesList, SubscriptionGuard, Timestamp,
+    TopicHandle, WakeReceiver,
 };
 use monitor_history::{Recorder, Stretch, Timeline};
 use monitor_linux::Controller;
@@ -185,6 +185,15 @@ pub trait Backend: Send + Sync + 'static {
     /// Surveys recorded stretches and activity levels. May perform disk or network I/O.
     fn survey(&self, survey: Survey) -> Result<Overview, HistoryError>;
 
+    /// What charts of `topics` are made of that end at `to`, with samples of a `slot`. Leaves out
+    /// the topics without charts. May perform disk or network I/O.
+    fn charts(
+        &self,
+        topics: &[TypeId],
+        to: Timestamp,
+        slot: Duration,
+    ) -> Result<HashMap<TypeId, LongCharts>, HistoryError>;
+
     /// Whether external source files (`sources.d/*.toml`) can be created, updated, or deleted on
     /// this host.
     fn can_configure_sources(&self) -> bool;
@@ -221,6 +230,7 @@ trait AnyLocalTopic: Send + Sync {
     fn set_recording(&self, recording: bool);
     fn take_latest(&self) -> Option<AnySnapshot>;
     fn restore(&self, timeline: &Timeline, time: Timestamp) -> Option<AnySnapshot>;
+    fn charts(&self, timeline: &Timeline, to: Timestamp, slot: Duration) -> Option<LongCharts>;
     #[cfg(test)]
     fn subscriber_count(&self) -> usize;
 }
@@ -269,6 +279,10 @@ impl<T: Recordable> AnyLocalTopic for LocalTopic<T> {
         timeline
             .restore::<T>(time)
             .map(|snapshot| Arc::new(snapshot) as AnySnapshot)
+    }
+
+    fn charts(&self, timeline: &Timeline, to: Timestamp, slot: Duration) -> Option<LongCharts> {
+        T::HAS_CHARTS.then(|| timeline.charts::<T>(to, slot))
     }
 
     #[cfg(test)]
@@ -403,6 +417,19 @@ impl Backend for LocalBackend {
 
     fn survey(&self, survey: Survey) -> Result<Overview, HistoryError> {
         Ok(Overview::from_timeline(survey, &self.timeline))
+    }
+
+    fn charts(
+        &self,
+        topics: &[TypeId],
+        to: Timestamp,
+        slot: Duration,
+    ) -> Result<HashMap<TypeId, LongCharts>, HistoryError> {
+        let charts = |id: &TypeId| {
+            let charts = self.topics.get(id)?.charts(&self.timeline, to, slot)?;
+            Some((*id, charts))
+        };
+        Ok(topics.iter().filter_map(charts).collect())
     }
 
     fn can_configure_sources(&self) -> bool {

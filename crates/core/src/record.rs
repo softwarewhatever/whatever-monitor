@@ -2,8 +2,10 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::LongCharts;
+
 /// A moment in wall-clock time, in milliseconds since the Unix epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(pub u64);
 
 impl Timestamp {
@@ -62,6 +64,25 @@ pub trait Recordable: Sized + Send + Sync + 'static {
     fn restore(mut records: Vec<(Timestamp, Self)>) -> Option<Self> {
         records.pop().map(|(_, snapshot)| snapshot)
     }
+
+    /// Whether it has charts, which can then also be of a longer time. If so, implement
+    /// [`Recordable::chart_values`] and [`Recordable::with_charts`].
+    const HAS_CHARTS: bool = false;
+
+    /// How many records are read of each slot of a long chart. More only help if a short event must
+    /// not be missed.
+    const RECORDS_PER_SLOT: usize = 12;
+
+    /// What its charts show of this moment, by the line that it belongs to. The name of a line must
+    /// tell its device from any other, also from one that takes its place later.
+    fn chart_values(&self) -> Vec<(String, f32)> {
+        Vec::new()
+    }
+
+    /// The same snapshot, with charts made of `charts`.
+    fn with_charts(&self, _: &LongCharts) -> Option<Self> {
+        None
+    }
 }
 
 /// Writes values compactly, to be read back in the same order by a [`Decoder`].
@@ -84,6 +105,11 @@ impl Encoder {
 
     /// IEEE-754 64-bit float in little-endian bytes.
     pub fn f64(&mut self, value: f64) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// Like [`Encoder::f64`], in half as many bytes.
+    pub fn f32(&mut self, value: f32) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
@@ -151,6 +177,12 @@ impl<'a> Decoder<'a> {
         let (bytes, rest) = self.0.split_first_chunk::<8>()?;
         self.0 = rest;
         Some(f64::from_le_bytes(*bytes))
+    }
+
+    pub fn f32(&mut self) -> Option<f32> {
+        let (bytes, rest) = self.0.split_first_chunk::<4>()?;
+        self.0 = rest;
+        Some(f32::from_le_bytes(*bytes))
     }
 
     pub fn hundredths(&mut self) -> Option<f32> {

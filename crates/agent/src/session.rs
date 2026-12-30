@@ -11,8 +11,8 @@ use std::{
 use monitor_core::{ControlFailure, FailureCause, SubscriptionGuard};
 use monitor_linux::Controller;
 use monitor_protocol::{
-    AgentMessage, ClientMessage, PROTOCOL_VERSION, ProtocolError, read_client_message, read_magic,
-    write_agent_message, write_magic,
+    AgentMessage, CHARTS_FEATURE, ClientMessage, PROTOCOL_VERSION, ProtocolError,
+    read_client_message, read_magic, write_agent_message, write_magic,
 };
 
 use crate::core::AgentCore;
@@ -44,11 +44,13 @@ where
     };
 
     write_magic(&mut output)?;
+    let mut tracks = core.tracks();
+    tracks.push(CHARTS_FEATURE.to_owned());
     write_agent_message(
         &mut output,
         &AgentMessage::Welcome {
             version: PROTOCOL_VERSION,
-            tracks: core.tracks(),
+            tracks,
             read_only: matches!(access, Access::ReadOnly),
             history_start: core.history_start(),
             can_configure_sources: core.can_configure_sources(),
@@ -103,6 +105,16 @@ where
                             request_id,
                             records,
                         });
+                    }
+                    ClientMessage::Charts {
+                        request_id,
+                        tracks,
+                        to,
+                        slot_ms,
+                    } => {
+                        let charts = core.charts(&tracks, to, slot_ms);
+                        let _ =
+                            tx.send_blocking(AgentMessage::ChartsResponse { request_id, charts });
                     }
                     ClientMessage::ListSources { request_id } => {
                         let list = core.list_sources();
@@ -226,7 +238,8 @@ mod tests {
                 history: [].into(),
                 core_history: Vec::new(),
                 history_end: 0,
-                temperatures: monitor_core::Temperatures::default(),
+                temperatures: monitor_core::SensorSamples::default(),
+                power: monitor_core::SensorSamples::default(),
             }
         }
     }
@@ -346,7 +359,7 @@ mod tests {
                 ..
             }) => {
                 assert_eq!(version, PROTOCOL_VERSION);
-                assert_eq!(tracks, vec!["cpu", "external_sources"]);
+                assert_eq!(tracks, ["cpu", "external_sources", CHARTS_FEATURE]);
                 assert!(read_only);
                 assert!(can_configure_sources);
             }
@@ -400,6 +413,25 @@ mod tests {
         match read_agent_message(&mut client_in).unwrap() {
             Some(AgentMessage::MomentResponse { request_id, .. }) => assert_eq!(request_id, 2),
             other => panic!("expected moment response, got {other:?}"),
+        }
+
+        write_client_message(
+            &mut client_out,
+            &ClientMessage::Charts {
+                request_id: 3,
+                // An app may know more than its agent does.
+                tracks: vec!["cpu".into(), "from_the_future".into()],
+                to: Timestamp::now(),
+                slot_ms: 60_000,
+            },
+        )
+        .unwrap();
+        match read_agent_message(&mut client_in).unwrap() {
+            Some(AgentMessage::ChartsResponse { request_id, charts }) => {
+                assert_eq!(request_id, 3);
+                assert!(charts.iter().all(|(track, _)| track == "cpu"));
+            }
+            other => panic!("expected charts, got {other:?}"),
         }
 
         // Only the app on the same machine may do anything to it.

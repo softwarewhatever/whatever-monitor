@@ -27,6 +27,18 @@ pub(super) fn read(sys: &Path, failures: &mut FailureLog) -> Vec<Battery> {
     batteries
 }
 
+/// What a battery reports that does not say its power itself, in microamperes and microvolts.
+struct PowerAdapter {
+    current: f32,
+    voltage: f32,
+}
+
+impl PowerAdapter {
+    fn microwatts(&self) -> f32 {
+        self.current * self.voltage / 1e6
+    }
+}
+
 fn describe(path: &Path, name: String, failures: &mut FailureLog) -> Battery {
     let number = |file: &str| -> Result<f32, FailureCause> {
         text(path, file)?
@@ -56,6 +68,18 @@ fn describe(path: &Path, name: String, failures: &mut FailureLog) -> Battery {
         0 => Err(FailureCause::Missing),
         cycles => Ok(cycles),
     });
+    let power = || {
+        let microwatts = match number("power_now") {
+            Ok(power) => power,
+            Err(_) => PowerAdapter {
+                current: number("current_now")?,
+                voltage: number("voltage_now")?,
+            }
+            .microwatts(),
+        };
+        // Some drivers count what goes out as negative.
+        Ok(microwatts.abs() / 1e6)
+    };
     let source = |what: &str, file: &str| {
         (
             format!("{what} of {name}"),
@@ -70,12 +94,15 @@ fn describe(path: &Path, name: String, failures: &mut FailureLog) -> Battery {
     let health = failures.load(what, file, health());
     let (what, file) = source("Charge cycles", "cycle_count");
     let cycles = failures.load(what, file, cycles);
+    let (what, file) = source("Power", "power_now");
+    let power_watts = failures.load(what, file, power());
     Battery {
         name,
         charge,
         state,
         health,
         cycles,
+        power_watts,
     }
 }
 
@@ -102,6 +129,8 @@ mod tests {
                 ("BAT0/charge_full", "4500000"),
                 ("BAT0/charge_full_design", "5000000"),
                 ("BAT0/cycle_count", "0"),
+                ("BAT0/current_now", "-1500000"),
+                ("BAT0/voltage_now", "12000000"),
             ],
         );
         let mut failures = FailureLog::default();
@@ -111,6 +140,7 @@ mod tests {
             state: Some(BatteryState::Holding),
             health: Some(90.),
             cycles: None,
+            power_watts: Some(18.),
         };
         assert_eq!(read(sys.path(), &mut failures), [expected]);
         let [failure] = failures.failures() else {

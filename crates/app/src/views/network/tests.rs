@@ -162,6 +162,6 @@ fn the_chart_says_speeds_and_not_percentages() {
     let reading = |metric| NetworkChart::reading(&network, &app, metric);
     assert_eq!(reading(NetworkMetric::Received), "3.0 MiB/s");
     assert_eq!(reading(NetworkMetric::Sent), "1.0 MiB/s");
-    let axes = NetworkChart::axes(&network, &app);
-    assert!(matches!(axes.values, ValueAxis::Speed { top } if top == 4 << 20));
+    let axis = NetworkChart::values(&network, &app);
+    assert!(matches!(axis, ValueAxis::Speed { top } if top == 4 << 20));
 }

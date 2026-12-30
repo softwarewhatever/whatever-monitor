@@ -4,6 +4,7 @@
 use monitor_core::{
     DiskMetric, GpuMetric, MemoryMetric, Metric, is_status_metric, split_metric_unit,
 };
+use monitor_design::ChartStyle;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 use crate::config::LOCAL_SERVER_ID;
@@ -40,6 +41,11 @@ pub enum Reading {
     DiskTemperature {
         disk: String,
     },
+    CpuPower,
+    MemoryPower,
+    GpuPower {
+        card: String,
+    },
     /// What a source measures.
     Source {
         /// Its ID.
@@ -52,13 +58,13 @@ pub enum Reading {
     },
 }
 
-/// The axes of a chart. Only readings with the same one can share a chart.
+/// What a reading is measured in. A chart can have several, except for [`Scale::Status`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scale {
     Percent,
     Celsius,
-    /// Of disks, which are measured less often, so the same width is more time.
-    DiskCelsius,
+    /// Its top depends on the values.
+    Watts,
     /// Of a source, in the unit that its name ends with. Its top depends on the values.
     Amount {
         unit: Option<&'static str>,
@@ -76,8 +82,10 @@ impl Reading {
             | Self::Memory { .. }
             | Self::Gpu { .. }
             | Self::Disk { .. } => Scale::Percent,
-            Self::CpuTemperature | Self::GpuTemperature { .. } => Scale::Celsius,
-            Self::DiskTemperature { .. } => Scale::DiskCelsius,
+            Self::CpuTemperature | Self::GpuTemperature { .. } | Self::DiskTemperature { .. } => {
+                Scale::Celsius
+            }
+            Self::CpuPower | Self::MemoryPower | Self::GpuPower { .. } => Scale::Watts,
             Self::Source {
                 metric,
                 rate: false,
@@ -98,11 +106,12 @@ impl Reading {
             index.expect("`Metric::ALL` has every metric")
         }
         let color = match self {
-            Self::Cpu | Self::CpuTemperature => 0,
+            Self::Cpu | Self::CpuTemperature | Self::CpuPower => 0,
+            Self::MemoryPower => 1,
             Self::Core { id } => *id as usize,
             Self::Memory { metric } => 1 + index(*metric),
             Self::Gpu { metric, .. } => 2 + index(*metric),
-            Self::GpuTemperature { .. } => 2,
+            Self::GpuTemperature { .. } | Self::GpuPower { .. } => 2,
             Self::Disk { metric, .. } => 3 + index(*metric),
             Self::DiskTemperature { .. } => 3,
             // Different for most, and the same each time.
@@ -143,6 +152,9 @@ pub struct Block {
     id: u32,
     columns: usize,
     rows: usize,
+    /// Boards saved before there were styles have none.
+    #[serde(default)]
+    style: ChartStyle,
     #[serde(deserialize_with = "valid_items")]
     lines: Vec<Line>,
 }
@@ -158,6 +170,7 @@ impl Block {
             id,
             columns: 1,
             rows: 1,
+            style: ChartStyle::Automatic,
             lines: Vec::new(),
         }
     }
@@ -176,14 +189,25 @@ impl Block {
         self.rows
     }
 
-    /// All of them have the same scale.
+    /// How it is drawn, if what it shows can look like that.
+    pub fn style(&self) -> ChartStyle {
+        self.style
+    }
+
+    /// Either all or none say whether something is up or down.
     pub fn lines(&self) -> &[Line] {
         &self.lines
     }
 
-    /// `None` while it is empty.
-    pub fn scale(&self) -> Option<Scale> {
-        Some(self.lines.first()?.reading.scale())
+    /// Whether it shows what is up or down, which has a chart of its own kind.
+    pub fn is_status(&self) -> bool {
+        let first = self.lines.first();
+        first.is_some_and(|line| line.reading.scale() == Scale::Status)
+    }
+
+    /// Whether `reading` can be with what there is.
+    fn goes_with(&self, reading: &Reading) -> bool {
+        self.lines.is_empty() || self.is_status() == (reading.scale() == Scale::Status)
     }
 
     /// The line of a reading, if it has one.
@@ -193,9 +217,10 @@ impl Block {
 
     /// The most lines it can show, with those it has.
     pub fn max_lines(&self) -> usize {
-        match self.scale() {
-            Some(Scale::Status) => Self::MAX_STATUSES,
-            _ => Self::COLORS,
+        if self.is_status() {
+            Self::MAX_STATUSES
+        } else {
+            Self::COLORS
         }
     }
 
@@ -205,12 +230,10 @@ impl Block {
 
     /// Whether there is no place for `reading`.
     pub fn is_full_for(&self, machine: &str, reading: &Reading) -> bool {
-        self.is_full()
-            && self.line(machine, reading).is_none()
-            && self.scale() == Some(reading.scale())
+        self.is_full() && self.line(machine, reading).is_none() && self.goes_with(reading)
     }
 
-    /// Adds or removes it. Those of another scale make way for it.
+    /// Adds or removes it. Those that it cannot be with make way for it.
     fn toggle(&mut self, machine: &str, reading: Reading) {
         if self.line(machine, &reading).is_some() {
             self.lines.retain(|line| !line.is_of(machine, &reading));
@@ -219,8 +242,9 @@ impl Block {
         if self.is_full_for(machine, &reading) {
             return;
         }
-        let scale = reading.scale();
-        self.lines.retain(|line| line.reading.scale() == scale);
+        if !self.goes_with(&reading) {
+            self.lines.clear();
+        }
         let favorite = reading.favorite_color();
         let is_free = |color: &usize| self.lines.iter().all(|line| line.color != *color);
         let color = [favorite]
@@ -240,9 +264,7 @@ impl Block {
         self.set_size(self.columns, self.rows);
         let lines = std::mem::take(&mut self.lines);
         for line in lines {
-            let fits = self
-                .scale()
-                .is_none_or(|scale| scale == line.reading.scale());
+            let fits = self.goes_with(&line.reading);
             let is_new = self.line(&line.machine, &line.reading).is_none();
             if fits && is_new && !self.is_full() {
                 self.lines.push(Line {
@@ -381,6 +403,12 @@ impl Board {
         }
     }
 
+    pub fn set_style(&mut self, id: u32, style: ChartStyle) {
+        if let Some(block) = self.block_mut(id) {
+            block.style = style;
+        }
+    }
+
     /// Shows a reading of a machine in a block, or no longer.
     pub fn toggle(&mut self, id: u32, machine: &str, reading: Reading) {
         if let Some(block) = self.block_mut(id) {
@@ -430,7 +458,7 @@ mod tests {
         assert!(readings(&board, 1).is_empty());
         board.toggle(0, PC, Cpu);
         board.toggle(0, PC, RAM);
-        assert_eq!(board.block(0).unwrap().scale(), None);
+        assert!(board.block(0).unwrap().lines().is_empty());
     }
 
     fn source(metric: &str, rate: bool) -> Reading {
@@ -443,29 +471,40 @@ mod tests {
     }
 
     #[test]
-    fn a_chart_has_one_scale() {
+    fn a_board_from_before_there_were_styles_still_loads() {
+        let saved = r#"
+            grid = true
+            dots = false
+            columns = 1
+            [[blocks]]
+            id = 4
+            columns = 1
+            rows = 2
+            lines = [{ machine = "local", color = 0, reading = { of = "cpu" } }]
+        "#;
+        let board: Board = toml::from_str(saved).unwrap();
+        let block = board.block(4).unwrap();
+        assert_eq!(block.lines().len(), 1);
+        assert_eq!(block.style(), ChartStyle::Automatic);
+    }
+
+    #[test]
+    fn a_chart_can_have_any_amounts() {
         let mut board = Board::default();
-        let disk = DiskTemperature { disk: "sda".into() };
-        for (reading, expected) in [
-            (Cpu, vec![Cpu]),
-            (CpuTemperature, vec![CpuTemperature]),
-            (disk.clone(), vec![disk]),
-            (RAM, vec![RAM]),
-            (
-                source("latency_ms", false),
-                vec![source("latency_ms", false)],
-            ),
-            (
-                source("wait_ms", false),
-                vec![source("latency_ms", false), source("wait_ms", false)],
-            ),
-            // How many there are, and how many more each second.
-            (source("jobs", false), vec![source("jobs", false)]),
-            (source("jobs_total", true), vec![source("jobs_total", true)]),
-        ] {
-            board.toggle(0, PC, reading);
-            assert_eq!(readings(&board, 0), expected);
+        let all = [
+            Cpu,
+            CpuTemperature,
+            DiskTemperature { disk: "sda".into() },
+            RAM,
+            source("latency_ms", false),
+            source("jobs_total", true),
+        ];
+        for reading in &all {
+            board.toggle(0, PC, reading.clone());
         }
+        assert_eq!(readings(&board, 0), all);
+        board.set_style(0, ChartStyle::Dense);
+        assert_eq!(board.block(0).unwrap().style(), ChartStyle::Dense);
     }
 
     #[test]
@@ -474,7 +513,7 @@ mod tests {
         for name in ["dependency_up", "up"] {
             board.toggle(0, PC, source(name, false));
         }
-        assert_eq!(board.block(0).unwrap().scale(), Some(Scale::Status));
+        assert!(board.block(0).unwrap().is_status());
         assert_eq!(readings(&board, 0).len(), 2);
         // It has no unit either, but it is an amount.
         board.toggle(0, PC, source("jobs", false));
@@ -524,7 +563,8 @@ mod tests {
         let block = board.block(0).unwrap();
         assert_eq!(block.lines().len(), 1, "they could once be mixed");
         assert_eq!(block.lines()[0].machine, PC);
-        assert_eq!(block.scale(), Some(Scale::Status));
+        assert!(block.is_status());
+        assert_eq!(block.style(), ChartStyle::Automatic);
     }
 
     #[test]
@@ -542,7 +582,14 @@ mod tests {
         assert!(board.block(0).unwrap().is_full_for(PC, &Cpu));
         board.toggle(0, PC, Cpu);
         assert_eq!(colors(&board).len(), 8);
-        assert!(!board.block(0).unwrap().is_full_for(PC, &CpuTemperature));
+        assert!(board.block(0).unwrap().is_full_for(PC, &CpuTemperature));
+        // It would take the place of all.
+        assert!(
+            !board
+                .block(0)
+                .unwrap()
+                .is_full_for(PC, &source("up", false))
+        );
 
         board.toggle(0, PC, Core { id: 16 });
         assert_eq!(colors(&board), [0, 1, 3, 4, 5, 6, 7]);
@@ -599,7 +646,7 @@ mod tests {
         assert_eq!(board.columns(), Board::MAX_COLUMNS);
         assert_eq!(ids(&board), [1, 0]);
         assert_eq!(board.blocks()[0].columns(), 1);
-        assert_eq!(readings(&board, 1), [Cpu, Core { id: 3 }]);
+        assert_eq!(readings(&board, 1), [Cpu, CpuTemperature, Core { id: 3 }]);
         assert_eq!(board.blocks()[0].lines()[0].color, 1);
     }
 }

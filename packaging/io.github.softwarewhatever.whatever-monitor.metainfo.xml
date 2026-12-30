@@ -43,27 +43,40 @@
   <url type="vcs-browser">https://github.com/softwarewhatever/whatever-monitor</url>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.1/docs/screenshots/cpu.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.2/docs/screenshots/cpu.png</image>
       <caption>The processor, with its temperature and every core</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.1/docs/screenshots/past.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.2/docs/screenshots/past.png</image>
       <caption>Back at a moment when the processor was busy</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.1/docs/screenshots/split.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.2/docs/screenshots/split.png</image>
       <caption>Two pages next to each other</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.1/docs/screenshots/board.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.2/docs/screenshots/board.png</image>
       <caption>A board with the charts that you choose</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.1/docs/screenshots/system.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.2/docs/screenshots/system.png</image>
       <caption>The whole computer at a glance</caption>
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.1.2" date="2026-12-29">
+      <description>
+        <p>More ways to look at the data.</p>
+        <ul>
+          <li>Every chart can be drawn as lines, areas, bars, steps or a dense view, and remembers it.</li>
+          <li>See how much power the CPU, the graphics card and the memory use, where it is measured.</li>
+          <li>The temperature or the power can share a chart with the usage, on an axis of its own.</li>
+          <li>A block of the Expressiveness page can combine readings of any unit.</li>
+          <li>One slider sets how much time the charts show, from a minute to 24 hours.</li>
+          <li>Point at a chart to read its values and when they were measured.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-27">
       <description>
         <p>Adds packages to download: deb, rpm, AppImage and Flatpak.</p>
