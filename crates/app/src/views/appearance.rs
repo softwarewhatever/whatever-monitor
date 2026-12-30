@@ -3,13 +3,13 @@ use gpui::{
     div, prelude::*, px, rgb,
 };
 use monitor_design::{
-    Appearance, Button, ColorEngine, ColorSwatches, Connected, Emblem, HsvPicker, Modal, SEAM,
-    SchemeVariant, Segment, SegmentedButtons, ShapeChoice, ShapeName, Slider, Theme, TypeScaleExt,
-    Typeface, font_family, presence, type_scale,
+    Appearance, Button, ColorEngine, ColorSwatches, Connected, Emblem, HsvPicker, Modal, Palette,
+    SEAM, SchemeVariant, Segment, SegmentedButtons, ShapeChoice, ShapeName, Slider, Switch, Theme,
+    TypeScaleExt, Typeface, font_family, presence, type_scale,
 };
 
 use super::{picture_colors::PictureColors, system_theme::is_dark};
-use crate::config::AppConfig;
+use crate::{config::AppConfig, omarchy};
 
 /// Edits the app config's [`Appearance`]. The app itself is the preview: every change applies at
 /// once.
@@ -79,8 +79,12 @@ impl Render for AppearanceDialog {
         let presence = presence("appearance-presence", self.open, window, cx);
         let appearance = cx.global::<AppConfig>().appearance;
         let this = cx.weak_entity();
+        let theme = omarchy::theme(cx);
+        // A theme brings all the colors, so there are none to choose.
+        let own_colors = appearance.omarchy.is_none();
         // Only while they can be seen.
-        let engines = presence.map(|_| engines(appearance.engine, self.previews(&appearance), cx));
+        let engines = (presence.is_some() && own_colors)
+            .then(|| engines(appearance.engine, self.previews(&appearance), cx));
 
         div()
             .absolute()
@@ -94,7 +98,7 @@ impl Render for AppearanceDialog {
                 }
             }))
             .font_family(font_family())
-            .children(presence.zip(engines).map(|(presence, engines)| {
+            .children(presence.map(|presence| {
                 Modal::new("appearance", "Appearance", move |_, cx| {
                     // Fails only if the window is already closing.
                     let _ = this.update(cx, |this, cx| this.close(cx));
@@ -102,12 +106,13 @@ impl Render for AppearanceDialog {
                 .width(Self::WIDTH)
                 .presence(presence)
                 .emblem(Emblem::new("theme", "palette", shape(appearance.engine)).size(px(40.)))
-                .child(engines)
-                .child(colors(&appearance, cx))
-                .when(appearance.engine.uses_seed(), |modal| {
+                .children(theme.map(|theme| omarchy_theme(theme, !own_colors, cx)))
+                .children(engines)
+                .when(own_colors, |modal| modal.child(colors(&appearance, cx)))
+                .when(own_colors && appearance.engine.uses_seed(), |modal| {
                     modal.child(self.picture.clone())
                 })
-                .when(appearance.engine.uses_contrast(), |modal| {
+                .when(own_colors && appearance.engine.uses_contrast(), |modal| {
                     modal.child(contrast(appearance.contrast, cx))
                 })
                 .child(style(&appearance, cx))
@@ -124,6 +129,35 @@ impl Render for AppearanceDialog {
                 )
             }))
     }
+}
+
+/// Whether to take the colors from the desktop, and which they are.
+fn omarchy_theme(theme: Palette, used: bool, cx: &gpui::App) -> Div {
+    let switch = Switch::new("omarchy-theme", used).on_toggle(move |on, _, cx| {
+        change(cx, |look| look.omarchy = on.then_some(theme));
+    });
+    let header = div()
+        .flex()
+        .items_center()
+        .gap_4()
+        .child(
+            section("Omarchy theme", "Use the colors of your desktop", cx)
+                .flex_1()
+                .min_w_0(),
+        )
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(|| "omarchy-theme".into())
+                .child(switch),
+        );
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(header)
+        .when(used, |section| section.child(palette(cx)))
 }
 
 /// Every engine in the colors that it would give.
@@ -335,18 +369,21 @@ fn style(appearance: &Appearance, cx: &gpui::App) -> Div {
         .flex_wrap()
         .justify_between()
         .gap_4()
-        .child(choice(
-            "Mode",
-            SegmentedButtons::new(
-                "mode",
-                Mode::ALL.map(|mode| Segment::label(mode.label()).with_icon(mode.icon())),
-                mode.unwrap_or_default(),
-            )
-            .on_change(|index, window, cx| {
-                let system_is_dark = is_dark(window.appearance());
-                change(cx, |look| Mode::ALL[index].apply(look, system_is_dark));
-            }),
-        ))
+        // A theme is either dark or light.
+        .when(appearance.omarchy.is_none(), |row| {
+            row.child(choice(
+                "Mode",
+                SegmentedButtons::new(
+                    "mode",
+                    Mode::ALL.map(|mode| Segment::label(mode.label()).with_icon(mode.icon())),
+                    mode.unwrap_or_default(),
+                )
+                .on_change(|index, window, cx| {
+                    let system_is_dark = is_dark(window.appearance());
+                    change(cx, |look| Mode::ALL[index].apply(look, system_is_dark));
+                }),
+            ))
+        })
         .child(choice(
             "Font",
             SegmentedButtons::new(
@@ -443,6 +480,31 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("modal-card").is_none());
         assert_eq!(appearance(cx).engine, engine, "closing keeps the choice");
+    }
+
+    #[gpui::test]
+    fn the_omarchy_theme_can_be_turned_on_and_off(cx: &mut TestAppContext) {
+        let _app = cx.update(fake_app);
+        cx.update(|cx| change(cx, |look| look.reduced_motion = true));
+        let (_root, cx) = cx.add_window_view(RootView::new);
+        let before = cx.update(|_, cx| (cx.global::<AppConfig>().appearance, *Theme::of(cx)));
+        click("open-appearance", cx);
+        assert!(cx.debug_bounds("omarchy-theme").is_none(), "no Omarchy");
+
+        let theme = omarchy::testing::palette("#1a1b26");
+        cx.update(|_, cx| omarchy::apply(theme, cx));
+        cx.run_until_parked();
+        click("omarchy-theme", cx);
+        cx.update(|_, cx| {
+            assert_eq!(cx.global::<AppConfig>().appearance.omarchy, Some(theme));
+            assert_eq!(Theme::of(cx).surface, rgb(0x1a1b26).into());
+        });
+        assert!(cx.debug_bounds("Vibrant").is_none(), "nothing to choose");
+
+        click("omarchy-theme", cx);
+        let after = cx.update(|_, cx| (cx.global::<AppConfig>().appearance, *Theme::of(cx)));
+        assert_eq!(after, before);
+        assert!(cx.debug_bounds("Vibrant").is_some());
     }
 
     #[gpui::test]

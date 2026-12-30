@@ -7,6 +7,8 @@ use gpui_m3::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::Palette;
+
 /// How the app looks: everything Material 3 lets a user choose. The app saves it, so the names of
 /// fields and variants here are part of its config file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +26,9 @@ pub struct Appearance {
     pub typeface: Typeface,
     /// Everything jumps instead of moving.
     pub reduced_motion: bool,
+    /// While the app follows the theme of Omarchy, its colors as last known. They take the place of
+    /// everything above that is about colors, which stays as it was for when this is turned off.
+    pub omarchy: Option<Palette>,
 }
 
 impl Default for Appearance {
@@ -36,6 +41,7 @@ impl Default for Appearance {
             contrast: 0,
             typeface: Typeface::GoogleSansFlex,
             reduced_motion: false,
+            omarchy: None,
         }
     }
 }
@@ -60,13 +66,24 @@ impl Appearance {
     /// The main color and the accent that every engine would give, to show them side by side.
     pub fn previews(&self) -> Vec<(ColorEngine, [Hsla; 2])> {
         let preview = |engine| {
-            let scheme = Self { engine, ..*self }.scheme();
+            let scheme = Self { engine, ..*self }.engine_scheme();
             (engine, [scheme.primary, scheme.tertiary_container])
         };
         ColorEngine::all().map(preview).collect()
     }
 
     fn scheme(&self) -> Scheme {
+        match self.omarchy {
+            Some(palette) => palette.scheme(),
+            None => self.engine_scheme(),
+        }
+    }
+
+    fn is_dark(&self) -> bool {
+        self.omarchy.map_or(self.dark, |palette| palette.is_dark())
+    }
+
+    fn engine_scheme(&self) -> Scheme {
         let variant = match self.engine {
             ColorEngine::Dynamic(variant) => variant,
             ColorEngine::Baseline if self.dark => return Scheme::baseline_dark(),
@@ -92,7 +109,7 @@ impl Appearance {
 }
 
 /// Saves a color as `"#rrggbb"`.
-mod hex_color {
+pub(crate) mod hex_color {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
     pub fn serialize<S: Serializer>(color: &u32, serializer: S) -> Result<S::Ok, S::Error> {
@@ -101,10 +118,13 @@ mod hex_color {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
         let text = String::deserialize(deserializer)?;
+        parse(&text).ok_or_else(|| D::Error::custom("a color looks like #3f8f86"))
+    }
+
+    pub fn parse(text: &str) -> Option<u32> {
         text.strip_prefix('#')
             .filter(|hex| hex.len() == 6 && hex.bytes().all(|digit| digit.is_ascii_hexdigit()))
             .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-            .ok_or_else(|| D::Error::custom("a color looks like #3f8f86"))
     }
 }
 
@@ -213,7 +233,7 @@ pub fn set_appearance(appearance: Appearance, cx: &mut App) {
     set_font_family(appearance.typeface.label());
     MotionSettings::sync(appearance.reduced_motion, cx);
 
-    let (scheme, dark) = (appearance.scheme(), appearance.dark);
+    let (scheme, dark) = (appearance.scheme(), appearance.is_dark());
     if previous.is_none() || appearance.reduced_motion {
         cx.default_global::<Blend>().0 = None;
         Theme::set_scheme(scheme, dark, cx);
@@ -292,24 +312,7 @@ fn blend_into(scheme: Scheme, dark: bool, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::series_colors;
-
-    fn luminance(color: Hsla) -> f32 {
-        let linear = |channel: f32| {
-            if channel <= 0.04045 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        let Rgba { r, g, b, .. } = color.into();
-        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-    }
-
-    fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
+    use crate::{palette::contrast_ratio, series_colors};
 
     #[test]
     fn the_chart_and_text_stay_legible_with_every_setting() {

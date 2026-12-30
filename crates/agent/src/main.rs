@@ -5,6 +5,7 @@ mod session;
 use std::{
     env,
     io::{self, Write},
+    ops::ControlFlow,
     path::PathBuf,
     process::ExitCode,
 };
@@ -94,6 +95,25 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        // The colors of each theme and a zero, until the app is gone. Also for a sandboxed app.
+        Some("omarchy-theme") => {
+            let result = monitor_linux::follow_omarchy_theme(|colors| {
+                let mut out = io::stdout().lock();
+                let written = out
+                    .write_all(colors.as_bytes())
+                    .and_then(|()| out.write_all(&[0]))
+                    .and_then(|()| out.flush());
+                match written {
+                    Ok(()) => ControlFlow::Continue(()),
+                    Err(_) => ControlFlow::Break(()),
+                }
+            });
+            if let Err(error) = result {
+                eprintln!("there is no Omarchy theme: {error}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
         // The name of the picture, a zero, and the picture itself. Also for a sandboxed app.
         Some("wallpaper") => {
             let picture = monitor_linux::wallpaper()
@@ -111,7 +131,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: whatever-monitor-agent [--stdio [--socket PATH] [--sources-dir PATH] [--read-only-config] [--allow-remote-targets] | daemon [--socket PATH] [--history-dir PATH] [--sources-dir PATH] [--read-only-config] [--allow-remote-targets] | local [--history-dir PATH] [--sources-dir PATH] [--flatpak-instance ID] | wallpaper | --version]"
+                "usage: whatever-monitor-agent [--stdio [--socket PATH] [--sources-dir PATH] [--read-only-config] [--allow-remote-targets] | daemon [--socket PATH] [--history-dir PATH] [--sources-dir PATH] [--read-only-config] [--allow-remote-targets] | local [--history-dir PATH] [--sources-dir PATH] [--flatpak-instance ID] | wallpaper | omarchy-theme | --version]"
             );
             ExitCode::from(2)
         }
