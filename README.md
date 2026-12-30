@@ -4,8 +4,27 @@ A native system monitor for Linux that can show any past moment. Written in Rust
 [GPUI](https://www.gpui.rs) and Material 3 Expressive.
 
 <p align="center">
-  <img src="docs/screenshots/cpu.png" width="720" alt="The CPU page: usage and temperature over the last minute, a bar for each core, small charts of the other pages in the sidebar, and the time bar below">
+  <img src="docs/screenshots/board.png" width="860" alt="The Expressiveness page: a wide chart with the usage and power of the CPU, a dense view of six cores, the GPU as bars, a disk as steps, and the CPU temperature together with the memory">
 </p>
+
+## Expressiveness: a board of your own
+
+Your machines on one page, arranged by you. It starts with empty blocks, and each becomes the chart
+you want.
+
+- **Combine anything:** up to eight readings in a block, even of different units. See the power of the
+  CPU rise with its usage, or its temperature next to the memory.
+- **All your machines:** a block can mix readings of this computer and of your servers, over SSH.
+- **A style for each block:** lines, areas, bars, steps, or a dense view that fits many cores in little
+  space.
+- **Your layout:** one to four columns. Drag a block by its title to move it, or by its corner to
+  resize it.
+- **Any moment:** the board goes back in time like every other page, with all its machines together.
+
+<p align="center">
+  <img src="docs/screenshots/board-light.png" width="860" alt="The same board in a light pink theme, with charts of the last hour. Where nothing was recorded there is a gap">
+</p>
+<p align="center">The same board over the last hour, in another theme. Where nothing was recorded, there is a gap.</p>
 
 ## Go back in time
 
@@ -27,7 +46,7 @@ that time.
 | Page | |
 |---|---|
 | **System** | The whole computer: gauges, hardware, storage and network |
-| **Expressiveness** | One board for all your machines: choose the charts, combine readings of this computer and your servers, drag and resize |
+| **Expressiveness** | [Your own board](#expressiveness-a-board-of-your-own), for all your machines |
 | **CPU** | Usage as a whole or per core, clocks, temperature, power, and which cores are asleep |
 | **Memory** | RAM and swap, what they are used for, which apps use them, and their power where it is measured |
 | **GPU** | Usage, engines, video memory, clocks, temperature and power |
@@ -41,27 +60,28 @@ that time.
 ### See it your way
 
 - **A style for each chart:** click one to draw it as lines, areas, bars, steps or a dense view.
-- **Together:** the temperature or the power can share a chart with the usage of the CPU or GPU. A
-  block of the Expressiveness page combines readings of any unit, of any machine.
+- **Together:** the temperature or the power can share a chart with the usage of the CPU or GPU.
 - **From a minute to 24 hours:** one slider sets the time for all charts, live and in the past. The
   longer ones show averages, and start from what was already recorded.
 - **Exact values:** point at a chart to read what was measured, and when.
 
+<p align="center">
+  <img src="docs/screenshots/cpu.png" width="720" alt="The CPU page: usage and power in one chart, the temperature below it, a bar for each core, and the time bar">
+</p>
+<p align="center">Usage and power of the CPU in one chart, each with its own axis</p>
+
 Apps and processes can be paused, resumed and ended from their pages, and containers started and
 stopped. Not while you look at the past, of course.
 
+<p align="center">
+  <img src="docs/screenshots/split.png" width="720" alt="Memory and GPU side by side, in a light blue theme">
+</p>
+<p align="center">Two pages side by side: right-click one in the sidebar</p>
+
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/split.png" alt="Memory and GPU side by side, in a light theme"></td>
-    <td width="50%"><img src="docs/screenshots/board.png" alt="The Expressiveness page, with charts of CPU, memory and GPU, and one that combines them"></td>
-  </tr>
-  <tr>
-    <td align="center">Two pages side by side: right-click one in the sidebar</td>
-    <td align="center">A board with the charts you choose</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/cores.png" alt="A chart for each CPU core, with the sidebar collapsed"></td>
-    <td><img src="docs/screenshots/system.png" alt="The System page, with gauges and the hardware"></td>
+    <td width="50%"><img src="docs/screenshots/cores.png" alt="A chart for each CPU core, with the sidebar collapsed"></td>
+    <td width="50%"><img src="docs/screenshots/system.png" alt="The System page, with gauges and the hardware"></td>
   </tr>
   <tr>
     <td align="center">A chart for each core, with the sidebar collapsed</td>
@@ -70,6 +90,21 @@ stopped. Not while you look at the past, of course.
 </table>
 
 The colors come from a color you pick or from a picture, light or dark, and can follow the system.
+
+### At home on Omarchy
+
+On [Omarchy](https://omarchy.org), the app can wear the theme of your desktop. Turn on **Omarchy
+theme** under **Theme** in the sidebar, and it takes the colors of the current theme, your own themes
+included. When you switch to another one, the app changes with it, without a restart.
+
+- Colors that would be hard to read are adjusted, so that text and charts stay legible.
+- It works in the Flatpak too.
+- Turn it off, and the colors you had chosen are back.
+
+<p align="center">
+  <img src="docs/screenshots/omarchy.png" width="860" alt="The same board in four themes of Omarchy: Tokyo Night, Gruvbox, Catppuccin Latte and Matte Black">
+</p>
+<p align="center">Tokyo Night, Gruvbox, Catppuccin Latte and Matte Black</p>
 
 ## Install
 
