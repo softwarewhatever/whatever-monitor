@@ -10,9 +10,9 @@ use monitor_design::{
     Theme, Track, TypeScaleExt, corner, series_color, type_scale,
 };
 
-use super::{amount, page::adaptive};
+use super::{amount, page::adaptive, plot};
 use crate::{
-    config::{AppConfig, ChartConfig},
+    config::{AppConfig, ChartConfig, Sensor},
     format,
     hub::{ChartClock, Hub, TopicSubscription},
     selection::Selection,
@@ -231,18 +231,17 @@ pub trait PageChart: 'static {
         ValueAxis::PERCENT
     }
 
-    /// The temperature of the same thing, if it can be in this chart too: its history and the latest
-    /// one.
-    fn temperature(_: &Self::Snapshot, _: &AppConfig) -> Option<(SensorSamples, Option<f32>)> {
+    /// What sensors of the same thing measured, if it can be in this chart too.
+    fn sensors(_: &Self::Snapshot, _: &AppConfig) -> Vec<Beside> {
+        Vec::new()
+    }
+
+    /// The one that is.
+    fn beside(_: &AppConfig) -> Option<Sensor> {
         None
     }
 
-    /// Whether it is.
-    fn is_mixed(_: &AppConfig) -> bool {
-        false
-    }
-
-    fn set_mixed(_: &mut AppConfig, _: bool) {}
+    fn set_beside(_: &mut AppConfig, _: Sensor, _: bool) {}
 
     /// The latest value of a metric, for the legend.
     fn reading(snapshot: &Self::Snapshot, app: &AppConfig, metric: Self::Metric) -> SharedString {
@@ -275,7 +274,7 @@ impl<C: PageChart> MetricChart<C> {
 
     pub fn min_height(app: &AppConfig, width: Pixels) -> Pixels {
         let (_, selection) = C::config(app);
-        let count = selection.iter().count() + usize::from(C::is_mixed(app));
+        let count = selection.iter().count() + usize::from(C::beside(app).is_some());
         MIN_CHART_HEIGHT + Legend::height(count, width) + Legend::GAP
     }
 
@@ -303,10 +302,14 @@ impl<C: PageChart> MetricChart<C> {
             }
         };
         let used = selection.iter().map(Plotted::color_slot);
-        let heat_color = temperature_color(used.filter(|_| !is_alone), cx);
-        let temperature = snapshot.as_ref().and_then(|it| C::temperature(it, app));
-        let is_mixed = C::is_mixed(app);
-        let mixed = temperature.as_ref().filter(|_| is_mixed);
+        let beside_color = Beside::color(used.filter(|_| !is_alone), cx);
+        let mut sensors = snapshot
+            .as_ref()
+            .map_or_else(Vec::new, |it| C::sensors(it, app));
+        sensors.retain(Beside::is_known);
+        let chosen = C::beside(app);
+        let beside = sensors.iter().find(|it| Some(it.sensor) == chosen);
+        let (beside_line, right) = beside.map(|it| it.plot(beside_color)).unzip();
         let series = lines.map(|(lines, end)| {
             let line = |metric| {
                 let samples = lines.get(metric)?.clone();
@@ -318,8 +321,7 @@ impl<C: PageChart> MetricChart<C> {
                 let values = values.clone();
                 Some(line.named(metric.label(), move |value| values.reading(value)))
             };
-            let heat = mixed.map(|(heat, _)| temperature_beside(heat, heat_color));
-            let series = selection.iter().filter_map(line).chain(heat);
+            let series = selection.iter().filter_map(line).chain(beside_line);
             (series.collect(), end)
         });
         let named = selection.iter().map(|metric| {
@@ -330,11 +332,8 @@ impl<C: PageChart> MetricChart<C> {
                 color(metric),
             )
         });
-        let heat = mixed.map(|(_, latest)| {
-            let latest = format::celsius(*latest);
-            (TEMPERATURE.into(), latest, heat_color)
-        });
-        let legend = Legend::render(named.chain(heat).collect(), size.width, cx)
+        let named = named.chain(beside.map(|it| it.legend(beside_color)));
+        let legend = Legend::render(named.collect(), size.width, cx)
             // Says that there is more to choose from.
             .child(
                 Icon::new("chevron-down")
@@ -361,12 +360,12 @@ impl<C: PageChart> MetricChart<C> {
                     series_color(metric.color_slot(), cx)
                 }))
             });
-        let choices = choices
-            .chain((is_mixed || temperature.is_some()).then(|| {
-                temperature_choice(is_mixed, heat_color, |app, on| C::set_mixed(app, on))
-            }));
+        let choices = choices.chain(sensors.iter().map(|it| {
+            let is_shown = Some(it.sensor) == chosen;
+            it.choice(is_shown, beside_color, C::set_beside)
+        }));
         let axes = Axes {
-            right: mixed.map(|_| ValueAxis::CELSIUS),
+            right,
             ..Axes::new(values, 1, clock)
         };
         let style = ChartClass::Values.resolve(config.style);
@@ -383,35 +382,94 @@ impl<C: PageChart> MetricChart<C> {
 
 pub const TEMPERATURE: &str = "Temperature";
 
-/// Of the temperature in a chart of something else. `used` has the slots of the lines that are shown,
-/// and is empty if there is one that follows the theme: then this does too.
-pub fn temperature_color(used: impl Iterator<Item = usize>, cx: &App) -> Hsla {
-    let used: Vec<_> = used.collect();
-    if used.is_empty() {
-        return Theme::of(cx).tertiary;
+/// What a sensor measured, to be in a chart of something else, with the axis at the right.
+pub struct Beside {
+    pub sensor: Sensor,
+    pub label: &'static str,
+    pub samples: SensorSamples,
+    pub current: Option<f32>,
+}
+
+impl Beside {
+    pub fn temperature(samples: &SensorSamples, current: Option<f32>) -> Self {
+        Self {
+            sensor: Sensor::Temperature,
+            label: TEMPERATURE,
+            samples: samples.clone(),
+            current,
+        }
     }
-    let free = [1, 7, 6, 5, 4, 3, 2, 0]
-        .into_iter()
-        .find(|slot| !used.contains(slot));
-    series_color(free.unwrap_or(1), cx)
-}
 
-pub fn temperature_beside(temperatures: &SensorSamples, color: Hsla) -> Series {
-    Series::line(temperatures.samples.clone(), color)
-        .named(TEMPERATURE, |value| ValueAxis::CELSIUS.reading(value))
-        .beside()
-}
+    pub fn power(label: &'static str, samples: &SensorSamples, current: Option<f32>) -> Self {
+        Self {
+            sensor: Sensor::Power,
+            label,
+            samples: samples.clone(),
+            current,
+        }
+    }
 
-/// Puts the temperature in the chart that is clicked, or takes it out again.
-pub fn temperature_choice(
-    is_mixed: bool,
-    color: Hsla,
-    set: impl Fn(&mut AppConfig, bool) + 'static,
-) -> Choice {
-    Choice::toggle(TEMPERATURE, is_mixed, move |cx| {
-        AppConfig::update(cx, |app| set(app, !is_mixed));
-    })
-    .color(Some(color))
+    /// Whether there is such a sensor, as far as this moment tells.
+    pub fn is_known(&self) -> bool {
+        self.current.is_some() || self.samples.is_known()
+    }
+
+    /// Of its line. `used` has the slots of the other lines, and is empty if there is one that
+    /// follows the theme: then this does too.
+    pub fn color(used: impl Iterator<Item = usize>, cx: &App) -> Hsla {
+        let used: Vec<_> = used.collect();
+        if used.is_empty() {
+            return Theme::of(cx).tertiary;
+        }
+        let free = [1, 7, 6, 5, 4, 3, 2, 0]
+            .into_iter()
+            .find(|slot| !used.contains(slot));
+        series_color(free.unwrap_or(1), cx)
+    }
+
+    /// The line, and its axis.
+    pub fn plot(&self, color: Hsla) -> (Series, ValueAxis) {
+        let samples = &self.samples.samples;
+        let (samples, axis) = match self.sensor {
+            Sensor::Temperature => (samples.clone(), ValueAxis::CELSIUS),
+            Sensor::Power => {
+                let top = amount::nice_top(plot::peak(samples), Some("W"));
+                let axis = ValueAxis::Amount {
+                    top,
+                    unit: Some("W".into()),
+                    rate: false,
+                };
+                (plot::relative_to(top, samples), axis)
+            }
+        };
+        let values = axis.clone();
+        let series = Series::line(samples, color)
+            .named(self.label, move |value| values.reading(value))
+            .beside();
+        (series, axis)
+    }
+
+    pub fn legend(&self, color: Hsla) -> (SharedString, SharedString, Hsla) {
+        let current = match self.sensor {
+            Sensor::Temperature => format::celsius(self.current),
+            Sensor::Power => format::watts(self.current),
+        };
+        (self.label.into(), current, color)
+    }
+
+    /// Puts it in the chart that is clicked, or takes it out again.
+    pub fn choice(
+        &self,
+        is_shown: bool,
+        color: Hsla,
+        set: impl Fn(&mut AppConfig, Sensor, bool) + 'static,
+    ) -> Choice {
+        let sensor = self.sensor;
+        Choice::toggle(self.label, is_shown, move |cx| {
+            AppConfig::update(cx, |app| set(app, sensor, !is_shown));
+        })
+        .color(Some(color))
+    }
 }
 
 impl<C: PageChart> Render for MetricChart<C> {

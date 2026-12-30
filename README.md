@@ -41,8 +41,8 @@ that time.
 ### See it your way
 
 - **A style for each chart:** click one to draw it as lines, areas, bars, steps or a dense view.
-- **Together:** the temperature can share a chart with the usage of the CPU or GPU. A block of the
-  Expressiveness page combines readings of any unit, of any machine.
+- **Together:** the temperature or the power can share a chart with the usage of the CPU or GPU. A
+  block of the Expressiveness page combines readings of any unit, of any machine.
 - **From a minute to 24 hours:** one slider sets the time for all charts, live and in the past. The
   longer ones show averages, and start from what was already recorded.
 - **Exact values:** point at a chart to read what was measured, and when.

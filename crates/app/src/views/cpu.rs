@@ -10,8 +10,7 @@ use monitor_design::{
 
 use super::{
     chart::{
-        Axes, Legend, MIN_CHART_HEIGHT, TEMPERATURE, ValueAxis, history_chart, small_history_chart,
-        temperature_beside, temperature_choice, temperature_color,
+        Axes, Beside, Legend, MIN_CHART_HEIGHT, ValueAxis, history_chart, small_history_chart,
     },
     hardware_detail,
     page::{Heading, adaptive, reading, toggle, toggles},
@@ -20,7 +19,7 @@ use super::{
     temperature::{TemperatureChart, TemperatureSource},
 };
 use crate::{
-    config::{AppConfig, ChartConfig, CpuChartMode, CpuConfig, CpuTab},
+    config::{AppConfig, ChartConfig, CpuChartMode, CpuConfig, CpuTab, Sensor},
     format,
     hub::{ChartClock, Hub, TopicSubscription},
     layout::Page,
@@ -96,12 +95,15 @@ impl CpuPage {
                 let count = snapshot.as_ref().map_or(0, |cpu| cpu.core_history.len());
                 CoreCharts::min_height(count, size.width).max(MIN_CHART_HEIGHT)
             }
-            CpuChartMode::Overall | CpuChartMode::PerCore if is_mixed(config) => {
+            CpuChartMode::Overall | CpuChartMode::PerCore if beside(config).is_some() => {
                 MIN_CHART_HEIGHT + Legend::height(2, size.width) + Legend::GAP
             }
             CpuChartMode::Overall | CpuChartMode::PerCore => MIN_CHART_HEIGHT,
         };
-        let has_own_chart = config.temperature && !(config.chart.shown && is_mixed(config));
+        let beside = beside(config).filter(|_| config.chart.shown);
+        let own_temperature =
+            has_temperature && config.temperature && beside != Some(Sensor::Temperature);
+        let own_power = has_power && config.power && beside != Some(Sensor::Power);
         let style = || StyleRefinement::default().w_full();
 
         let page = div()
@@ -150,14 +152,14 @@ impl CpuPage {
                             .cached(style().flex_1().min_h(chart_height)),
                     )
                 })
-                .when(has_own_chart && has_temperature, |page| {
+                .when(own_temperature, |page| {
                     page.child(TemperatureChart::element(
                         &self.temperature,
                         !config.chart.shown,
                     ))
                 })
-                .when(config.power && has_power, |page| {
-                    let is_alone = !config.chart.shown && !(has_own_chart && has_temperature);
+                .when(own_power, |page| {
+                    let is_alone = !config.chart.shown && !own_temperature;
                     page.child(PowerChart::element(&self.power, is_alone))
                 })
                 .when(config.core_bars, |page| {
@@ -242,12 +244,25 @@ impl CpuPage {
                 }),
             ),
             (
-                chart.shown && !separate && temperature,
-                toggle("In one chart", config.mixed, |app, on| app.cpu.mixed = on),
-            ),
-            (
                 has_power,
                 toggle(POWER, config.power, |app, on| app.cpu.power = on),
+            ),
+            // These two take turns, since there is one more axis.
+            (
+                chart.shown && !separate && temperature,
+                toggle(
+                    "Temperature in chart",
+                    config.beside() == Some(Sensor::Temperature),
+                    |app, on| app.cpu.set_beside(Sensor::Temperature, on),
+                ),
+            ),
+            (
+                chart.shown && !separate && power,
+                toggle(
+                    "Power in chart",
+                    config.beside() == Some(Sensor::Power),
+                    |app, on| app.cpu.set_beside(Sensor::Power, on),
+                ),
             ),
             (
                 true,
@@ -430,27 +445,23 @@ impl CpuChart {
         };
         let style = class.resolve(style);
         let snapshot = self.cpu.latest(cx);
-        let has_sensor = snapshot.as_ref().is_some_and(|cpu| {
-            cpu.sensors.temperature_celsius.is_some() || cpu.temperatures.is_known()
-        });
-        let is_mixed = is_mixed(self.config);
-        let can_mix = current != CpuChartMode::CoreCharts && (has_sensor || is_mixed);
-        let temperature = can_mix.then(|| {
-            temperature_choice(
-                is_mixed,
-                temperature_color([].into_iter(), cx),
-                |app, on| {
-                    app.cpu.mixed = on;
-                    if on {
-                        app.cpu.temperature = true;
-                    }
-                },
-            )
+        let beside = beside(self.config);
+        let color = Beside::color([].into_iter(), cx);
+        let sensors = snapshot
+            .as_deref()
+            .filter(|_| current != CpuChartMode::CoreCharts)
+            .map(sensors);
+        let sensors = sensors.into_iter().flatten().filter(Beside::is_known);
+        let sensors = sensors.map(|it| {
+            let is_shown = Some(it.sensor) == beside;
+            it.choice(is_shown, color, |app, sensor, on| {
+                app.cpu.set_beside(sensor, on);
+            })
         });
         ClickMenu::new(
             "CpuChart",
             self.chart(style, size, cx),
-            choices.into_iter().chain(temperature),
+            choices.into_iter().chain(sensors),
         )
         .styles(class, style, move |style, cx| {
             AppConfig::update(cx, |app| {
@@ -464,9 +475,23 @@ impl CpuChart {
     }
 }
 
-/// Whether the temperature is in the main chart. There is no place for it in those of each core.
-fn is_mixed(config: CpuConfig) -> bool {
-    config.temperature && config.mixed && config.mode != CpuChartMode::CoreCharts
+/// What is in the main chart too. There is no place for it in those of each core.
+fn beside(config: CpuConfig) -> Option<Sensor> {
+    let is_one_chart = config.mode != CpuChartMode::CoreCharts;
+    config.beside().filter(|_| is_one_chart)
+}
+
+/// What can be.
+fn sensors(cpu: &CpuSnapshot) -> [Beside; 2] {
+    let CpuSensors {
+        temperature_celsius,
+        power_watts,
+        ..
+    } = cpu.sensors;
+    [
+        Beside::temperature(&cpu.temperatures, temperature_celsius),
+        Beside::power(POWER, &cpu.power, power_watts),
+    ]
 }
 
 /// How the usage is written under the pointer.
@@ -503,29 +528,32 @@ impl CpuChart {
             }
         };
         let end = snapshot.map_or(0, |cpu| cpu.history_end);
-        let is_mixed = is_mixed(self.config);
-        let heat_color = temperature_color([].into_iter(), cx);
+        let chosen = beside(self.config);
+        let beside = snapshot.and_then(|cpu| {
+            let mut sensors = sensors(cpu).into_iter();
+            sensors.find(|it| Some(it.sensor) == chosen && it.is_known())
+        });
+        let beside_color = Beside::color([].into_iter(), cx);
+        let (beside_line, right) = beside.as_ref().map(|it| it.plot(beside_color)).unzip();
         let series = series.map(|mut series: Vec<Series>| {
-            let heat = snapshot.filter(|_| is_mixed).map(|cpu| &cpu.temperatures);
-            series.extend(heat.map(|heat| temperature_beside(heat, heat_color)));
+            series.extend(beside_line);
             (series, end)
         });
         let axes = Axes {
-            right: is_mixed.then_some(ValueAxis::CELSIUS),
+            right,
             ..Axes::new(ValueAxis::PERCENT, 1, self.cpu.clock(cx))
         };
-        if !is_mixed {
+        let Some(beside) = beside else {
             return history_chart(series, None, config, axes, style, cx);
-        }
+        };
         let usage = snapshot.and_then(|cpu| Some(cpu.usage.as_ref()?.total));
-        let heat = snapshot.and_then(|cpu| cpu.sensors.temperature_celsius);
         let label = match self.config.mode {
             CpuChartMode::PerCore => "Cores",
             _ => "Usage",
         };
         let legend = vec![
             (label.into(), format::percent(usage, 0), color),
-            (TEMPERATURE.into(), format::celsius(heat), heat_color),
+            beside.legend(beside_color),
         ];
         let legend = Legend::render(legend, size.width, cx);
         history_chart(series, Some(legend), config, axes, style, cx)
@@ -755,7 +783,7 @@ mod tests {
         cx.update(|_, cx| hub.deliver_next(&wakes, cx));
         for (width, rows) in [(1200., 2.), (800., 2.), (500., 4.), (300., 8.)] {
             // Tall enough not to scroll.
-            cx.simulate_resize(size(px(width), px(1500.)));
+            cx.simulate_resize(size(px(width), px(1600.)));
             cx.run_until_parked();
             let page = cx.debug_bounds("cpu-page").unwrap();
             let cores = cx.debug_bounds("cores").unwrap();
@@ -802,7 +830,7 @@ mod tests {
             core_style: ChartStyle::Dense,
             temperature: true,
             temperature_style: ChartStyle::Automatic,
-            mixed: true,
+            beside: Some(Sensor::Power),
             power: true,
             power_style: ChartStyle::Automatic,
             core_bars: true,
@@ -815,7 +843,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_temperature_can_join_the_usage(cx: &mut TestAppContext) {
+    fn the_temperature_or_the_power_can_join_the_usage(cx: &mut TestAppContext) {
         let (hub, _engine, wakes) = cx.update(fake_app);
         cx.update(|cx| AppConfig::update(cx, |app| app.appearance.reduced_motion = true));
         let (_root, cx) = cx.add_window_view(RootView::new);
@@ -825,28 +853,37 @@ mod tests {
         let config =
             |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.global::<AppConfig>().cpu);
         assert!(cx.debug_bounds("CpuTemperature").is_some());
-        click("toggle-In one chart", cx);
-        assert!(config(cx).mixed);
+        click("toggle-Temperature in chart", cx);
+        assert_eq!(config(cx).beside, Some(Sensor::Temperature));
         assert!(cx.debug_bounds("CpuTemperature").is_none(), "it moved");
+        assert!(cx.debug_bounds("CpuPower").is_some());
+
+        // There is one axis for them, so they take turns.
+        click("toggle-Power in chart", cx);
+        assert_eq!(config(cx).beside, Some(Sensor::Power));
+        assert!(cx.debug_bounds("CpuPower").is_none(), "it moved");
+        assert!(cx.debug_bounds("CpuTemperature").is_some(), "it is back");
 
         // The same from the menu of the chart, which also has the styles.
         click("CpuChart", cx);
         click("style-Bars", cx);
         assert_eq!(config(cx).chart.style, ChartStyle::Bars);
-        click("choice-Temperature", cx);
-        assert!(!config(cx).mixed);
-        assert!(cx.debug_bounds("CpuTemperature").is_some());
+        click("choice-Power", cx);
+        assert_eq!(config(cx).beside, None);
+        assert!(cx.debug_bounds("CpuPower").is_some());
 
         // There is no place for it in a chart of each core.
         cx.update(|_, cx| {
             AppConfig::update(cx, |app| {
-                app.cpu.mixed = true;
+                app.cpu.beside = Some(Sensor::Temperature);
                 app.cpu.mode = CpuChartMode::CoreCharts;
             });
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("CpuTemperature").is_some());
-        assert!(cx.debug_bounds("toggle-In one chart").is_none());
+        for toggle in ["toggle-Temperature in chart", "toggle-Power in chart"] {
+            assert!(cx.debug_bounds(toggle).is_none());
+        }
     }
 
     #[gpui::test]

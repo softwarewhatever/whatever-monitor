@@ -115,6 +115,8 @@ Each topic has its own page, and the window shows one or two of them (`Layout`).
    The same goes for power, with a `PowerChart` (`app/src/views/power.rs`) and a `power` setting. The
    sensor of an APU is for the whole chip: never show it as the power of its graphics alone
    (`Gpu::shares_power`), nor add it to that of the CPU.
+   Either can move into the main chart, with the axis at the right (`Beside` in `chart.rs`). There is
+   one such axis, so only one `Sensor` at a time: it is the `beside` setting.
 6. What is only up or down is never a line: show it with a `StatusChart` (`app/src/views/status.rs`),
    where down looks bad and "not known" is not down. It never shares a chart with other data.
 

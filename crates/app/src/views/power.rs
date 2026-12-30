@@ -1,5 +1,5 @@
 //! The chart of how much power a part of the machine uses or used. It is apart from the main chart of
-//! its page, which only shows percentages.
+//! its page, unless it is chosen to be [beside](super::chart::Beside) its lines.
 
 use gpui::{
     App, Context, Entity, IntoElement, Pixels, Render, SharedString, Size, StyleRefinement,

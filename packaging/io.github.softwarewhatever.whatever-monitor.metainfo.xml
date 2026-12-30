@@ -70,7 +70,7 @@
         <ul>
           <li>Every chart can be drawn as lines, areas, bars, steps or a dense view, and remembers it.</li>
           <li>See how much power the CPU, the graphics card and the memory use, where it is measured.</li>
-          <li>The temperature can share a chart with the usage, on an axis of its own.</li>
+          <li>The temperature or the power can share a chart with the usage, on an axis of its own.</li>
           <li>A block of the Expressiveness page can combine readings of any unit.</li>
           <li>One slider sets how much time the charts show, from a minute to 24 hours.</li>
           <li>Point at a chart to read its values and when they were measured.</li>

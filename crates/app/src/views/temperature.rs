@@ -1,5 +1,5 @@
 //! The chart of how hot a part of the machine is or was. It is apart from the main chart of its page,
-//! which only shows percentages.
+//! unless it is chosen to be [beside](super::chart::Beside) its lines.
 
 use gpui::{
     App, Context, Entity, IntoElement, Pixels, Render, Size, StyleRefinement, Subscription, Window,

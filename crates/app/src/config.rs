@@ -271,6 +271,14 @@ pub enum SystemTab {
     Motherboard,
 }
 
+/// What has a unit of its own, and so an axis of its own in a chart of percentages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sensor {
+    Temperature,
+    Power,
+}
+
 /// What the CPU page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CpuConfig {
@@ -282,8 +290,9 @@ pub struct CpuConfig {
     /// Shows a chart of its temperature.
     pub temperature: bool,
     pub temperature_style: ChartStyle,
-    /// Shows the temperature in the main chart, with an axis of its own.
-    pub mixed: bool,
+    /// What is in the main chart too, with the axis at the right, rather than in a chart of its own.
+    /// That axis has one unit, so there is only one. Read it with [`Self::beside`].
+    pub beside: Option<Sensor>,
     /// Shows a chart of the power it uses.
     pub power: bool,
     pub power_style: ChartStyle,
@@ -291,6 +300,29 @@ pub struct CpuConfig {
     pub core_bars: bool,
     /// Says which cores are in deep sleep, in place of their clock.
     pub sleep: bool,
+}
+
+impl CpuConfig {
+    /// What the main chart has beside its lines, if it is shown at all.
+    pub fn beside(&self) -> Option<Sensor> {
+        self.beside.filter(|sensor| match sensor {
+            Sensor::Temperature => self.temperature,
+            Sensor::Power => self.power,
+        })
+    }
+
+    /// Puts a sensor in the main chart, in place of the other one, or takes it out again.
+    pub fn set_beside(&mut self, sensor: Sensor, on: bool) {
+        if on {
+            self.beside = Some(sensor);
+            match sensor {
+                Sensor::Temperature => self.temperature = true,
+                Sensor::Power => self.power = true,
+            }
+        } else if self.beside == Some(sensor) {
+            self.beside = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,8 +404,9 @@ pub struct GpuConfig {
     /// Shows a chart of its temperature, if it has a sensor.
     pub temperature: bool,
     pub temperature_style: ChartStyle,
-    /// Shows the temperature in the main chart, with an axis of its own.
-    pub mixed: bool,
+    /// What is in the main chart too, with the axis at the right, rather than in a chart of its own.
+    /// That axis has one unit, so there is only one. Read it with [`Self::beside`].
+    pub beside: Option<Sensor>,
     /// Shows a chart of the power it uses, if it has a sensor.
     pub power: bool,
     pub power_style: ChartStyle,
@@ -381,6 +414,29 @@ pub struct GpuConfig {
     pub engines: bool,
     /// Shows its connection and what it is.
     pub details: bool,
+}
+
+impl GpuConfig {
+    /// What the main chart has beside its lines, if it is shown at all.
+    pub fn beside(&self) -> Option<Sensor> {
+        self.beside.filter(|sensor| match sensor {
+            Sensor::Temperature => self.temperature,
+            Sensor::Power => self.power,
+        })
+    }
+
+    /// Puts a sensor in the main chart, in place of the other one, or takes it out again.
+    pub fn set_beside(&mut self, sensor: Sensor, on: bool) {
+        if on {
+            self.beside = Some(sensor);
+            match sensor {
+                Sensor::Temperature => self.temperature = true,
+                Sensor::Power => self.power = true,
+            }
+        } else if self.beside == Some(sensor) {
+            self.beside = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -700,7 +756,7 @@ impl Default for AppConfig {
                 core_style: ChartStyle::Automatic,
                 temperature: true,
                 temperature_style: ChartStyle::Automatic,
-                mixed: false,
+                beside: None,
                 power: true,
                 power_style: ChartStyle::Automatic,
                 core_bars: true,
@@ -727,7 +783,7 @@ impl Default for AppConfig {
                 metrics: Selection::only(GpuMetric::Usage),
                 temperature: true,
                 temperature_style: ChartStyle::Automatic,
-                mixed: false,
+                beside: None,
                 power: true,
                 power_style: ChartStyle::Automatic,
                 engines: true,
