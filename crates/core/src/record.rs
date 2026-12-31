@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::LongCharts;
+use crate::{LongCharts, recordings::rebuild_history};
 
 /// A moment in wall-clock time, in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -64,6 +64,17 @@ pub trait Recordable: Sized + Send + Sync + 'static {
     fn restore(mut records: Vec<(Timestamp, Self)>) -> Option<Self> {
         records.pop().map(|(_, snapshot)| snapshot)
     }
+
+    /// How many slots the charts have that [`Recordable::restore`] makes of `records`. Not one for
+    /// each: a pause is a slot too.
+    fn chart_slots(records: &[(Timestamp, Self)]) -> u64 {
+        rebuild_history(records, |_| Some(())).end()
+    }
+
+    /// Counts `dropped` more slots as ever added to the charts. [`Recordable::restore`] knows only
+    /// those of its records, so without this a chart that is full would not slide on with the next
+    /// sample. Implement it if there are charts.
+    fn add_dropped_slots(&mut self, _dropped: u64) {}
 
     /// Whether it has charts, which can then also be of a longer time. If so, implement
     /// [`Recordable::chart_values`] and [`Recordable::with_charts`].

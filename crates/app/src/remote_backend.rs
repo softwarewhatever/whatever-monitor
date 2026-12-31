@@ -68,9 +68,33 @@ trait AnyRemoteTopic: Send + Sync {
     fn is_wanted(&self) -> bool;
 }
 
+/// The latest records, which the charts are made of.
+struct Window<T> {
+    records: VecDeque<(Timestamp, T)>,
+    /// How many slots the charts had for the records from before these.
+    dropped_slots: u64,
+}
+
+impl<T: Recordable> Window<T> {
+    fn push(&mut self, time: Timestamp, sample: T) {
+        // It may have been a while since a view last wanted them.
+        let is_old = |(at, _): &(Timestamp, T)| time.since(*at) > T::LOOKBACK;
+        let old = self.records.iter().take_while(|record| is_old(record));
+        let excess = (self.records.len() + 1).saturating_sub(CpuHistory::LEN);
+        let dropped = old.count().max(excess);
+        if dropped > 0 {
+            let before = T::chart_slots(self.records.make_contiguous());
+            self.records.drain(..dropped);
+            let left = T::chart_slots(self.records.make_contiguous());
+            self.dropped_slots += before.saturating_sub(left);
+        }
+        self.records.push_back((time, sample));
+    }
+}
+
 struct RemoteTopic<T> {
     slot: Mutex<Option<AnySnapshot>>,
-    window: Mutex<VecDeque<(Timestamp, T)>>,
+    window: Mutex<Window<T>>,
     wanted: Mutex<bool>,
 }
 
@@ -78,7 +102,10 @@ impl<T: Recordable> Default for RemoteTopic<T> {
     fn default() -> Self {
         Self {
             slot: Mutex::new(None),
-            window: Mutex::new(VecDeque::new()),
+            window: Mutex::new(Window {
+                records: VecDeque::new(),
+                dropped_slots: 0,
+            }),
             wanted: Mutex::new(false),
         }
     }
@@ -113,23 +140,13 @@ impl<T: Recordable + Clone> AnyRemoteTopic for RemoteTopic<T> {
         } else {
             let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
             let spacing = T::RECORD_EVERY.max(Duration::from_secs(1));
-            let should_push = window.back().is_none_or(|(last, _)| {
+            let should_push = window.records.back().is_none_or(|(last, _)| {
                 timestamp < *last || timestamp.since(*last) >= spacing * 9 / 10
             });
             if should_push {
-                // It may have been a while since a view last wanted them.
-                while window
-                    .front()
-                    .is_some_and(|(first, _)| timestamp.since(*first) > T::LOOKBACK)
-                {
-                    window.pop_front();
-                }
-                if window.len() == CpuHistory::LEN {
-                    window.pop_front();
-                }
-                window.push_back((timestamp, sample.clone()));
+                window.push(timestamp, sample.clone());
             }
-            let mut records: Vec<(Timestamp, T)> = window.iter().cloned().collect();
+            let mut records: Vec<(Timestamp, T)> = window.records.iter().cloned().collect();
             if !should_push {
                 if let Some(last) = records.last_mut() {
                     *last = (timestamp, sample);
@@ -137,10 +154,12 @@ impl<T: Recordable + Clone> AnyRemoteTopic for RemoteTopic<T> {
                     records.push((timestamp, sample));
                 }
             }
+            let dropped_slots = window.dropped_slots;
             drop(window);
-            let Some(restored) = T::restore(records) else {
+            let Some(mut restored) = T::restore(records) else {
                 return false;
             };
+            restored.add_dropped_slots(dropped_slots);
             restored
         };
         self.slot
@@ -950,6 +969,10 @@ mod tests {
     };
 
     use super::*;
+    use crate::views::testing::{
+        fake_disks, fake_gpus, fake_memory, fake_network, fake_sources, fake_ssds,
+    };
+    use monitor_core::{CpuSensors, CpuUsage, SensorSamples};
 
     /// Runs `script` instead of SSH. It has what an agent says as `$0`, `$1` to write to, and how long
     /// the greeting of the client is as `$2`.
@@ -1116,6 +1139,95 @@ mod tests {
         }
     }
 
+    /// Sends more samples than a chart has, with a pause, and checks that each one moves the charts on.
+    /// `ends` are how many slots each chart says it ever had.
+    fn check_that_full_charts_go_on<T: Recordable + Clone>(
+        sample: impl Fn(usize) -> T,
+        slots_of_a_pause: u64,
+        ends: impl Fn(&T) -> Vec<u64>,
+    ) {
+        const PAUSE_BEFORE: usize = 30;
+        let topic = RemoteTopic::<T>::default();
+        let mut at = Timestamp(1_800_000_000_000);
+        let mut previous: Option<Vec<u64>> = None;
+        for index in 0..CpuHistory::LEN * 2 + 10 {
+            let steps = if index == PAUSE_BEFORE { 10 } else { 1 };
+            at = at.after(T::RECORD_EVERY * steps);
+            let message = encode_snapshot(at, &sample(index));
+            let AgentMessage::Snapshot {
+                version, payload, ..
+            } = message
+            else {
+                panic!("a snapshot is encoded as one");
+            };
+            topic.on_snapshot(version, at, &payload, false);
+            let snapshot = topic.take_latest().expect("a snapshot");
+            let snapshot = snapshot.downcast::<T>().expect("of its type");
+            let ends = ends(&snapshot);
+            assert!(!ends.is_empty(), "{} has charts", T::NAME);
+            if let Some(previous) = previous.replace(ends.clone()) {
+                let paused = if index == PAUSE_BEFORE {
+                    slots_of_a_pause
+                } else {
+                    0
+                };
+                let expected: Vec<u64> = previous.iter().map(|end| end + 1 + paused).collect();
+                assert_eq!(ends, expected, "{} at sample {index}", T::NAME);
+            }
+        }
+    }
+
+    #[test]
+    fn charts_go_on_once_they_are_full() {
+        // The first one has nothing to compare with yet, so its charts start a sample later.
+        let cpu = |index| CpuSnapshot {
+            info: Arc::default(),
+            sensors: CpuSensors::default(),
+            usage: (index > 0).then(|| CpuUsage {
+                total: index as f32 % 100.,
+                cores: Vec::new(),
+            }),
+            history: [].into(),
+            core_history: Vec::new(),
+            history_end: 0,
+            temperatures: SensorSamples::default(),
+            power: SensorSamples::default(),
+        };
+        check_that_full_charts_go_on(cpu, 1, |cpu| {
+            vec![cpu.history_end, cpu.temperatures.end, cpu.power.end]
+        });
+        check_that_full_charts_go_on(
+            |_| fake_memory(),
+            1,
+            |memory| vec![memory.history_end, memory.power.end],
+        );
+        check_that_full_charts_go_on(
+            |_| fake_gpus(),
+            1,
+            |gpus| {
+                let sensors = gpus.gpus.iter();
+                let sensors = sensors.flat_map(|gpu| [gpu.temperatures.end, gpu.power.end]);
+                sensors.chain([gpus.history_end]).collect()
+            },
+        );
+        check_that_full_charts_go_on(|_| fake_disks(), 1, |disks| vec![disks.history_end]);
+        check_that_full_charts_go_on(
+            |_| fake_ssds(),
+            1,
+            |ssds| ssds.ssds.iter().map(|ssd| ssd.temperatures.end).collect(),
+        );
+        check_that_full_charts_go_on(|_| fake_network(), 1, |network| vec![network.history_end]);
+        // These have no slot for a pause.
+        check_that_full_charts_go_on(
+            |_| fake_sources(),
+            0,
+            |sources| {
+                let metrics = sources.sources.iter().flat_map(|source| &source.metrics);
+                metrics.map(|metric| metric.history_end).collect()
+            },
+        );
+    }
+
     #[test]
     fn samples_from_before_a_long_pause_are_forgotten() {
         let topic = RemoteTopic::<ExternalSourcesSnapshot>::default();
@@ -1133,6 +1245,6 @@ mod tests {
         send(now.before(ExternalSourcesSnapshot::LOOKBACK * 2));
         send(now.before(Duration::from_secs(5)));
         send(now);
-        assert_eq!(lock(&topic.window).len(), 2);
+        assert_eq!(lock(&topic.window).records.len(), 2);
     }
 }
