@@ -3,10 +3,29 @@
 //! Everything is a path. Quads would be simpler, but GPUI snaps those to whole pixels, which makes
 //! them tremble while the chart slides.
 
-use gpui::{Bounds, Hsla, PathBuilder, Pixels, Point, Window, fill, point, px, size};
+use std::f32::consts::FRAC_1_SQRT_2;
+
+use gpui::{
+    Bounds, FillOptions, FillRule, Hsla, LineJoin, PathBuilder, PathStyle, Pixels, Point,
+    StrokeOptions, Window, fill, point, px, size,
+};
 use gpui_m3::theme::alpha;
 
 use crate::sparkline::Series;
+
+fn non_zero_fill() -> PathBuilder {
+    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }))
+}
+
+/// The subslice of an x-sorted `run` whose segments can intersect `[left, right]`, keeping one
+/// neighbor outside each edge so slopes entering or leaving the plot stay exact.
+fn visible_run(run: &[Point<Pixels>], left: Pixels, right: Pixels) -> &[Point<Pixels>] {
+    let first = run.partition_point(|pt| pt.x < left).saturating_sub(1);
+    let end = (run.partition_point(|pt| pt.x <= right) + 1).min(run.len());
+    if first >= end { &[] } else { &run[first..end] }
+}
 
 /// Where samples are, by their age: how many came after them.
 #[derive(Debug, Clone, Copy)]
@@ -68,13 +87,16 @@ pub(crate) fn paint_line(
     series: &Series,
     filled: bool,
     run: &[Point<Pixels>],
-    bottom: Pixels,
+    plot: Bounds<Pixels>,
     window: &mut Window,
 ) {
+    let pad = series.width;
+    let run = visible_run(run, plot.left() - pad, plot.right() + pad);
     let [first, rest @ ..] = run else { return };
     let Some(last) = rest.last() else { return };
+    let bottom = plot.bottom();
     if filled {
-        let mut area = PathBuilder::fill();
+        let mut area = non_zero_fill();
         area.move_to(point(first.x, bottom));
         for &position in run {
             area.line_to(position);
@@ -83,7 +105,11 @@ pub(crate) fn paint_line(
         area.close();
         paint(area, alpha(series.color, 0.16), window);
     }
-    let mut stroke = PathBuilder::stroke(series.width);
+    let mut stroke = PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: series.width.into(),
+        line_join: LineJoin::Bevel,
+        ..Default::default()
+    }));
     stroke.move_to(*first);
     for &position in rest {
         stroke.line_to(position);
@@ -138,7 +164,7 @@ pub(crate) fn paint_bars(series: &[(&Series, Geometry)], window: &mut Window) {
     let passes = if is_beside { 1 } else { series.len() };
     for pass in 0..passes {
         for (line, (series_here, geometry)) in series.iter().enumerate() {
-            let mut path = PathBuilder::fill();
+            let mut path = non_zero_fill();
             let mut is_empty = true;
             for age in 0..series_here.samples.len() {
                 let Some(value_here) = value(line, age) else {
@@ -153,14 +179,18 @@ pub(crate) fn paint_bars(series: &[(&Series, Geometry)], window: &mut Window) {
                 } else {
                     left
                 };
-                let bottom = geometry.plot.bottom();
-                let top = geometry.y(value_here).min(bottom - MIN_HEIGHT);
                 let gap = if is_beside && series.len() > 1 {
                     px(0.5)
                 } else {
                     px(0.)
                 };
-                let bar = Bounds::new(point(left, top), size(width - gap, bottom - top));
+                let bar_width = width - gap;
+                if left + bar_width < geometry.plot.left() || left > geometry.plot.right() {
+                    continue;
+                }
+                let bottom = geometry.plot.bottom();
+                let top = geometry.y(value_here).min(bottom - MIN_HEIGHT);
+                let bar = Bounds::new(point(left, top), size(bar_width, bottom - top));
                 add_bar(&mut path, bar);
                 is_empty = false;
             }
@@ -195,10 +225,14 @@ pub(crate) fn paint_rows(series: &[(&Series, Geometry)], window: &mut Window) {
         let newest = series.samples.len().saturating_sub(1);
         for (index, sample) in series.samples.iter().enumerate() {
             let Some(value) = sample else { continue };
-            let strength = (value / 100.).clamp(0., 1.) * (STRENGTHS - 1) as f32;
-            let path = strips[strength.round() as usize].get_or_insert_with(PathBuilder::fill);
             let left = geometry.x(newest - index) - (step - gap) / 2.;
-            let (right, bottom) = (left + step - gap, top + height - row_gap);
+            let right = left + step - gap;
+            if right < geometry.plot.left() || left > geometry.plot.right() {
+                continue;
+            }
+            let strength = (value / 100.).clamp(0., 1.) * (STRENGTHS - 1) as f32;
+            let path = strips[strength.round() as usize].get_or_insert_with(non_zero_fill);
+            let bottom = top + height - row_gap;
             path.add_polygon(
                 &[
                     point(left, top),
@@ -222,11 +256,23 @@ pub(crate) fn paint_rows(series: &[(&Series, Geometry)], window: &mut Window) {
 /// Paints all of a series' dots as one path.
 ///
 /// Merging the dots of every series into a single path measured no faster than one path each.
-pub(crate) fn paint_dots(series: &Series, runs: &[Vec<Point<Pixels>>], window: &mut Window) {
-    let mut dots = PathBuilder::fill();
+pub(crate) fn paint_dots(
+    series: &Series,
+    runs: &[Vec<Point<Pixels>>],
+    plot: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let mut dots = non_zero_fill();
+    let min_x = plot.left() - series.dot_radius;
+    let max_x = plot.right() + series.dot_radius;
     for &center in runs.iter().flatten() {
+        if center.x < min_x || center.x > max_x {
+            continue;
+        }
         if series.dot_radius < px(2.) {
             add_octagon(&mut dots, center, series.dot_radius);
+        } else if series.dot_radius <= px(3.5) {
+            add_dodecagon(&mut dots, center, series.dot_radius);
         } else {
             add_circle(&mut dots, center, series.dot_radius);
         }
@@ -263,7 +309,7 @@ pub(crate) fn paint_spot_dot(
         (radius * 1.9, alpha(series.color, 0.28)),
         (radius, series.color),
     ] {
-        let mut dot = PathBuilder::fill();
+        let mut dot = non_zero_fill();
         add_circle(&mut dot, center, radius);
         paint(dot, color, window);
     }
@@ -275,34 +321,36 @@ fn paint(path: PathBuilder, color: Hsla, window: &mut Window) {
     }
 }
 
-/// With round corners at the top, if it is large enough for them.
+/// With round corners at the top, if it is large enough for them. Uses a 2-segment bevel per
+/// corner (at most 0.23 px from a circular arc at `radius <= 3 px`) to avoid Bezier subdivision.
 fn add_bar(path: &mut PathBuilder, bar: Bounds<Pixels>) {
     let radius = (bar.size.width / 2.).min(bar.size.height).min(px(3.));
-    let radii = point(radius, radius);
-    path.move_to(bar.bottom_left());
-    path.line_to(point(bar.left(), bar.top() + radius));
     if radius > px(0.75) {
-        path.arc_to(
-            radii,
-            px(0.),
-            false,
+        let diag = radius * (1. - FRAC_1_SQRT_2);
+        path.add_polygon(
+            &[
+                bar.bottom_left(),
+                point(bar.left(), bar.top() + radius),
+                point(bar.left() + diag, bar.top() + diag),
+                point(bar.left() + radius, bar.top()),
+                point(bar.right() - radius, bar.top()),
+                point(bar.right() - diag, bar.top() + diag),
+                point(bar.right(), bar.top() + radius),
+                bar.bottom_right(),
+            ],
             true,
-            point(bar.left() + radius, bar.top()),
-        );
-        path.line_to(point(bar.right() - radius, bar.top()));
-        path.arc_to(
-            radii,
-            px(0.),
-            false,
-            true,
-            point(bar.right(), bar.top() + radius),
         );
     } else {
-        path.line_to(bar.origin);
-        path.line_to(bar.top_right());
+        path.add_polygon(
+            &[
+                bar.bottom_left(),
+                bar.origin,
+                bar.top_right(),
+                bar.bottom_right(),
+            ],
+            true,
+        );
     }
-    path.line_to(bar.bottom_right());
-    path.close();
 }
 
 fn add_circle(path: &mut PathBuilder, center: Point<Pixels>, radius: Pixels) {
@@ -313,6 +361,32 @@ fn add_circle(path: &mut PathBuilder, center: Point<Pixels>, radius: Pixels) {
     path.arc_to(radii, px(0.), false, true, right);
     path.arc_to(radii, px(0.), false, true, left);
     path.close();
+}
+
+/// Looks the same as a circle up to ~3.5 px radius (max chord error 0.10 px) with straight lines.
+fn add_dodecagon(path: &mut PathBuilder, center: Point<Pixels>, radius: Pixels) {
+    const SIN_30: f32 = 0.5;
+    const COS_30: f32 = 0.866_025_4;
+    let s = radius * SIN_30;
+    let c = radius * COS_30;
+    let corners = [
+        (px(0.), -radius),
+        (s, -c),
+        (c, -s),
+        (radius, px(0.)),
+        (c, s),
+        (s, c),
+        (px(0.), radius),
+        (-s, c),
+        (-c, s),
+        (-radius, px(0.)),
+        (-c, -s),
+        (-s, -c),
+    ];
+    path.add_polygon(
+        &corners.map(|(x, y)| point(center.x + x, center.y + y)),
+        true,
+    );
 }
 
 /// Looks the same as a circle at a few pixels across, for half the cost.

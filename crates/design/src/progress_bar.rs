@@ -4,7 +4,10 @@ use gpui::{
 };
 use gpui_m3::{Theme, motion::key};
 
-use crate::glide::glide;
+use crate::{
+    glide::{SETTLED, glide_sample, until_visible},
+    pace::redraw_after,
+};
 
 /// From this fraction up, the bar takes the error color.
 pub(crate) const DANGER_FROM: f32 = 0.9;
@@ -36,7 +39,8 @@ impl ProgressBar {
 impl RenderOnce for ProgressBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let target = self.fraction.clamp(0., 1.);
-        let fraction = glide(key(&self.id, "fill"), target, window, cx).clamp(0., 1.);
+        let (position, moving) = glide_sample(key(&self.id, "fill"), target, window, cx);
+        let position = position.clamp(0., 1.);
         let scheme = Theme::of(cx);
         let track = scheme.secondary_container;
         let active = if target >= DANGER_FROM {
@@ -46,7 +50,25 @@ impl RenderOnce for ProgressBar {
         };
         canvas(
             |_, _, _| {},
-            move |bounds, (), window, _| {
+            move |bounds, (), window, cx| {
+                if !bounds.intersects(&window.content_mask().bounds) {
+                    return;
+                }
+                let device_width = f32::from(bounds.size.width) * window.scale_factor();
+                // Stop once the remaining travel is smaller than half a device pixel, since
+                // `pixel_snap` would draw the exact same bar until the glide settles.
+                let tolerance = if device_width > 0. {
+                    (0.5 / device_width).max(SETTLED)
+                } else {
+                    SETTLED
+                };
+                let remaining = (position - target).abs();
+                let fraction = if moving && remaining >= tolerance {
+                    redraw_after(until_visible(remaining, tolerance), window, cx);
+                    position
+                } else {
+                    target
+                };
                 // GPUI snaps every edge to whole pixels. Snapping this one first keeps the gap from
                 // changing width while the bar glides.
                 let end = window.pixel_snap(bounds.left() + bounds.size.width * fraction);

@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{App, ElementId, Global, Window};
 use gpui_m3::MotionSettings;
@@ -7,7 +7,7 @@ use gpui_m3::MotionSettings;
 const TIME_CONSTANT: f32 = 0.2;
 
 /// Remaining distance that is no longer visible, as a fraction of the full range.
-const SETTLED: f32 = 0.001;
+pub(crate) const SETTLED: f32 = 0.001;
 
 /// Whether measured values glide to each new sample (the default) or jump straight to it.
 struct SmoothSlides(bool);
@@ -77,18 +77,33 @@ impl Glide {
     }
 }
 
-/// The eased position of `target`. Requests animation frames only until it arrives.
-pub(crate) fn glide(id: ElementId, target: f32, window: &mut Window, cx: &mut App) -> f32 {
+/// How long until something that glides looks different: it has moved by `visible`, or has that little
+/// left to go. Both are distances in the same unit.
+pub(crate) fn until_visible(remaining: f32, visible: f32) -> Duration {
+    let remaining = remaining.abs();
+    if remaining <= visible || visible <= 0. {
+        return Duration::ZERO;
+    }
+    let moved = -(1. - visible / remaining).ln();
+    let arrived = (remaining / visible).ln();
+    Duration::from_secs_f32(TIME_CONSTANT * moved.min(arrived))
+}
+
+/// The eased position of `target` and whether it is still moving. Does not schedule a frame on its
+/// own so callers can check visibility and pixel-snap thresholds during paint first.
+pub(crate) fn glide_sample(
+    id: ElementId,
+    target: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> (f32, bool) {
     if !is_smooth(cx) {
-        return target;
+        return (target, false);
     }
     let now = Instant::now();
     let state = window.use_keyed_state(id, cx, |_, _| Glide::at_rest(target, now));
     let position = state.update(cx, |glide, _| glide.update(target, now));
-    if position != target {
-        gpui_m3::motion::request_animation_frame(window);
-    }
-    position
+    (position, position != target)
 }
 
 #[cfg(test)]
@@ -109,6 +124,18 @@ mod tests {
         assert!(progress(glide.update(0.5, at(500))) > 0.9);
         assert!(glide.update(0.5, at(500)) < 0.5, "still easing");
         assert_eq!(glide.update(0.5, at(1500)), 0.5);
+    }
+
+    #[test]
+    fn redraws_less_often_the_slower_it_moves() {
+        let fast = until_visible(100., 0.5);
+        let slow = until_visible(-2., 0.5);
+        assert!(fast < Duration::from_millis(2), "{fast:?}");
+        assert!(slow > Duration::from_millis(50), "{slow:?}");
+        assert_eq!(until_visible(0.4, 0.5), Duration::ZERO);
+        // It is then exactly as far as it says.
+        let left = 2. * (-slow.as_secs_f32() / TIME_CONSTANT).exp();
+        assert!((left - 1.5).abs() < 0.001, "{left}");
     }
 
     #[test]

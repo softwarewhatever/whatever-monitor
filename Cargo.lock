@@ -3622,6 +3622,7 @@ dependencies = [
  "material-colors",
  "serde",
  "tempfile",
+ "tiny-skia",
 ]
 
 [[package]]
