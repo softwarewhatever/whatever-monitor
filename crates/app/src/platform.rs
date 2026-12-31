@@ -44,18 +44,18 @@ pub fn wallpaper() -> Option<PathBuf> {
     Some(copy)
 }
 
-/// Gives `on_change` the colors of the Omarchy theme, now and whenever they change. Returns at once if
-/// the desktop is not Omarchy, so give it a thread of its own.
-pub fn follow_omarchy_theme(
+/// Gives `on_change` the colors of the desktop's theme, now and whenever they change. Returns at once
+/// if the desktop has none that is known, and else sleeps, so give it a thread of its own.
+pub fn follow_desktop_theme(
     mut on_change: impl FnMut(String) -> ControlFlow<()>,
 ) -> io::Result<()> {
     let Some(flatpak) = Flatpak::current() else {
-        return monitor_linux::follow_omarchy_theme(on_change);
+        return monitor_linux::follow_desktop_theme(on_change);
     };
     // It ends when this app does.
     let mut agent = flatpak
         .agent()
-        .arg("omarchy-theme")
+        .arg("desktop-theme")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

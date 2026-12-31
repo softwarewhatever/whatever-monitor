@@ -9,6 +9,8 @@ use gpui_m3::{Theme, theme::alpha};
 use crate::{
     ChartStyle, Grid,
     glide::is_smooth,
+    pace::redraw_after,
+    plot_cache::{self, ChartStrip},
     plot_paint::{
         Geometry, levels, paint_bars, paint_dots, paint_line, paint_rows, paint_spot,
         paint_spot_dot,
@@ -17,7 +19,7 @@ use crate::{
 };
 
 /// Room above 100% and below 0% for the lines and dots that sit there.
-const MARGIN: Pixels = px(3.);
+pub(crate) const MARGIN: Pixels = px(3.);
 
 /// What to call something that is counted in samples.
 type AgeLabel = Rc<dyn Fn(usize) -> SharedString>;
@@ -28,13 +30,13 @@ pub struct Series {
     pub(crate) samples: Arc<[Option<f32>]>,
     pub(crate) color: Hsla,
     /// Of the line. What fills a place of its own needs none.
-    opacity: f32,
+    pub(crate) opacity: f32,
     pub(crate) width: Pixels,
     pub(crate) dot_radius: Pixels,
-    filled: bool,
+    pub(crate) filled: bool,
     name: SharedString,
     value_label: Rc<dyn Fn(f32) -> SharedString>,
-    is_beside: bool,
+    pub(crate) is_beside: bool,
 }
 
 impl Series {
@@ -119,7 +121,7 @@ impl Series {
         self.samples[self.samples.len().checked_sub(age + 1)?]
     }
 
-    fn look(&self, style: ChartStyle) -> Look {
+    pub(crate) fn look(&self, style: ChartStyle) -> Look {
         match style {
             ChartStyle::Line => Look::Line { filled: false },
             ChartStyle::Area => Look::Line {
@@ -140,7 +142,7 @@ impl Series {
 
 /// How a line is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Look {
+pub(crate) enum Look {
     Line { filled: bool },
     Steps { filled: bool },
     Bars,
@@ -242,20 +244,29 @@ impl Sparkline {
 
 impl RenderOnce for Sparkline {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let smooth = is_smooth(cx);
+        let slides = self.slides;
         let id = Arc::new(self.id);
+        let mut speeds = Vec::new();
         let tracks: Vec<_> = self
             .tracks
             .into_iter()
             .map(|track| {
                 let id = ElementId::NamedChild(id.clone(), track.name);
-                let pending = if self.slides {
+                let (pending, speed) = if slides && smooth {
                     scroll(id, track.end, window, cx)
                 } else {
-                    0.
+                    (0., 0.)
                 };
+                speeds.push(speed);
                 (track.series, pending)
             })
             .collect();
+        let strip = window.use_keyed_state(
+            ElementId::NamedChild(id.clone(), "strip".into()),
+            cx,
+            |_, _| ChartStrip::default(),
+        );
         let style = self.style;
         let fills_slots = matches!(
             style,
@@ -326,16 +337,55 @@ impl RenderOnce for Sparkline {
                     point(plot.left(), plot.top() - MARGIN),
                     point(plot.right(), plot.bottom() + MARGIN),
                 );
+                let phases = plot_cache::phase_count(slides, smooth, window.scale_factor());
                 window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
-                    let lines: Vec<_> = tracks
-                        .iter()
-                        .flat_map(|(series, pending)| {
-                            let geometry = geometry(plot, *pending);
-                            series.iter().map(move |line| (line, geometry))
-                        })
-                        .collect();
-                    paint(&lines, style, dots, spot, spot_color, window);
+                    let painted = plot_cache::paint_cached(
+                        &strip,
+                        &tracks,
+                        plot,
+                        steps,
+                        fills_slots,
+                        Scroll::MAX_PENDING,
+                        slides,
+                        phases,
+                        style,
+                        dots,
+                        spot,
+                        spot_color,
+                        window,
+                        cx,
+                    );
+                    if !painted {
+                        let lines: Vec<_> = tracks
+                            .iter()
+                            .flat_map(|(series, pending)| {
+                                let geometry = geometry(plot, *pending);
+                                series.iter().map(move |line| (line, geometry))
+                            })
+                            .collect();
+                        paint(&lines, style, dots, spot, spot_color, window);
+                    }
                 });
+                // Only when visible, and not before one of them is drawn elsewhere.
+                let next = tracks
+                    .iter()
+                    .zip(&speeds)
+                    .filter(|((_, pending), _)| *pending > 0.)
+                    .map(|((_, pending), speed)| {
+                        plot_cache::until_moved(
+                            plot,
+                            steps,
+                            *pending,
+                            Scroll::MAX_PENDING,
+                            *speed,
+                            phases,
+                            window.scale_factor(),
+                        )
+                    })
+                    .min();
+                if let Some(next) = next {
+                    redraw_after(next, window, cx);
+                }
             },
         )
         .size_full();
@@ -398,22 +448,21 @@ fn paint(
         paint_spot(geometry, age, spot_color, window);
     }
     for (series, geometry) in lines {
-        let bottom = geometry.plot.bottom();
         let has_dots = match series.look(style) {
             Look::Line { filled } => {
                 let runs = geometry.runs(&series.samples);
                 for run in &runs {
-                    paint_line(series, filled, run, bottom, window);
+                    paint_line(series, filled, run, geometry.plot, window);
                 }
                 if dots {
-                    paint_dots(series, &runs, window);
+                    paint_dots(series, &runs, geometry.plot, window);
                 }
                 true
             }
             Look::Steps { filled } => {
                 for run in geometry.runs(&series.samples) {
                     let levels = levels(&run, geometry.step());
-                    paint_line(series, filled, &levels, bottom, window);
+                    paint_line(series, filled, &levels, geometry.plot, window);
                 }
                 false
             }
@@ -469,19 +518,18 @@ impl Scroll {
         };
         self.pending
     }
+
+    /// In samples per second, until nothing is pending.
+    fn speed(&self) -> f32 {
+        self.pending / Self::DURATION
+    }
 }
 
-fn scroll(id: ElementId, end: u64, window: &mut Window, cx: &mut App) -> f32 {
-    if !is_smooth(cx) {
-        return 0.;
-    }
+/// How many samples are pending, and how many of them slide in per second.
+fn scroll(id: ElementId, end: u64, window: &mut Window, cx: &mut App) -> (f32, f32) {
     let now = Instant::now();
     let state = window.use_keyed_state(id, cx, |_, _| Scroll::at_rest(end, now));
-    let pending = state.update(cx, |scroll, _| scroll.update(end, now));
-    if pending > 0. {
-        gpui_m3::motion::request_animation_frame(window);
-    }
-    pending
+    state.update(cx, |scroll, _| (scroll.update(end, now), scroll.speed()))
 }
 
 #[cfg(test)]
@@ -563,6 +611,55 @@ mod tests {
             cx.run_until_parked();
             assert!(cx.debug_bounds("readout").is_none(), "a menu may open");
         }
+    }
+
+    #[gpui::test]
+    fn a_chart_out_of_sight_is_not_redrawn(cx: &mut TestAppContext) {
+        struct ScrolledChart {
+            end: u64,
+            offset_y: Pixels,
+        }
+
+        impl Render for ScrolledChart {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let samples: Arc<[Option<f32>]> = (0..60).map(|i| Some(i as f32)).collect();
+                let track =
+                    Track::new("a", [Series::area(samples, rgb(0x3f8f86).into())], self.end);
+                div().size_full().overflow_hidden().child(
+                    div()
+                        .mt(self.offset_y)
+                        .w(px(300.))
+                        .h(px(120.))
+                        .child(Sparkline::new("offscreen", [track], 60)),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, _| ScrolledChart {
+            end: 60,
+            offset_y: px(600.),
+        });
+        cx.simulate_resize(size(px(400.), px(200.)));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| crate::pace::waiting(cx)), 0);
+
+        // It gets a sample while it is still scrolled out of sight.
+        view.update(cx, |view, cx| {
+            view.end = 61;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| crate::pace::waiting(cx)), 0);
+
+        // Once it is in sight, it slides.
+        view.update(cx, |view, cx| {
+            view.offset_y = px(0.);
+            view.end = 62;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| crate::pace::waiting(cx)), 1);
     }
 
     #[test]

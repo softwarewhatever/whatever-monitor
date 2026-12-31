@@ -1,10 +1,10 @@
 mod backend;
 mod board;
 mod config;
+mod desktop_theme;
 mod format;
 mod hub;
 mod layout;
-mod omarchy;
 mod persister;
 mod platform;
 mod remote_backend;
@@ -13,7 +13,7 @@ mod servers;
 mod time_machine;
 mod views;
 
-use std::{env, path::PathBuf, sync::Arc};
+use std::{env, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::{
     App, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
@@ -57,7 +57,7 @@ fn main() {
             if let Some(path) = config_path {
                 Persister::init(path, cx);
             }
-            omarchy::init(cx);
+            desktop_theme::init(cx);
             start_telemetry(cx);
             open_main_window(cx);
             cx.activate(true);
@@ -133,8 +133,8 @@ fn open_main_window(cx: &mut App) {
             // For the rounded corners and the shadow.
             window_background: WindowBackgroundAppearance::Transparent,
             app_id: Some(APP_ID.into()),
-            // GPUI drops to 30 fps without focus, but a monitor is mostly watched from other windows.
-            inactive_frame_interval: None,
+            // Without focus, cap redraws at 60 fps. Charts, bars and gauges never need more than that.
+            inactive_frame_interval: Some(Duration::from_micros(16_667)),
             ..Default::default()
         },
         |window, cx| cx.new(|cx| RootView::new(window, cx)),

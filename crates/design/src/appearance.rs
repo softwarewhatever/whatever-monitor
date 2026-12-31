@@ -26,9 +26,10 @@ pub struct Appearance {
     pub typeface: Typeface,
     /// Everything jumps instead of moving.
     pub reduced_motion: bool,
-    /// While the app follows the theme of Omarchy, its colors as last known. They take the place of
+    /// While the app follows the theme of the desktop, its colors as last known. They take the place of
     /// everything above that is about colors, which stays as it was for when this is turned off.
-    pub omarchy: Option<Palette>,
+    #[serde(alias = "omarchy")]
+    pub desktop_theme: Option<Palette>,
 }
 
 impl Default for Appearance {
@@ -41,7 +42,7 @@ impl Default for Appearance {
             contrast: 0,
             typeface: Typeface::GoogleSansFlex,
             reduced_motion: false,
-            omarchy: None,
+            desktop_theme: None,
         }
     }
 }
@@ -73,14 +74,15 @@ impl Appearance {
     }
 
     fn scheme(&self) -> Scheme {
-        match self.omarchy {
+        match self.desktop_theme {
             Some(palette) => palette.scheme(),
             None => self.engine_scheme(),
         }
     }
 
     fn is_dark(&self) -> bool {
-        self.omarchy.map_or(self.dark, |palette| palette.is_dark())
+        self.desktop_theme
+            .map_or(self.dark, |palette| palette.is_dark())
     }
 
     fn engine_scheme(&self) -> Scheme {

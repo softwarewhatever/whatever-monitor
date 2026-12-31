@@ -13,6 +13,7 @@ serde.workspace = true
 image.workspace = true
 jxl-oxide.workspace = true
 material-colors.workspace = true
+tiny-skia.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

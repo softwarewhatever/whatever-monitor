@@ -91,14 +91,16 @@ stopped. Not while you look at the past, of course.
 
 The colors come from a color you pick or from a picture, light or dark, and can follow the system.
 
-### At home on Omarchy
+### At home on Omarchy and COSMIC
 
-On [Omarchy](https://omarchy.org), the app can wear the theme of your desktop. Turn on **Omarchy
-theme** under **Theme** in the sidebar, and it takes the colors of the current theme, your own themes
-included. When you switch to another one, the app changes with it, without a restart.
+On [Omarchy](https://omarchy.org) and on COSMIC, the desktop of Pop!_OS, the app can wear the theme of
+your desktop. Turn on **Desktop theme** under **Theme** in the sidebar, and it takes the colors of the
+current theme, your own themes included. When you switch to another one, or COSMIC goes from light to
+dark, the app changes with it, without a restart.
 
 - Colors that would be hard to read are adjusted, so that text and charts stay legible.
 - It works in the Flatpak too.
+- On COSMIC it needs a recent version, such as 1.12 in Pop!_OS 26.04.
 - Turn it off, and the colors you had chosen are back.
 
 <p align="center">

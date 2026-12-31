@@ -1,11 +1,62 @@
 use gpui::{
-    AnyElement, App, Bounds, ElementId, Hsla, IntoElement, PathBuilder, Pixels, Point, RenderOnce,
-    Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, Bounds, ElementId, FillOptions, FillRule, Hsla, IntoElement, Path,
+    PathBuilder, PathStyle, Pixels, Point, RenderOnce, Window, canvas, div, point, prelude::*, px,
 };
 use gpui_m3::{
     ShapeName, Spring,
     motion::{animate_f32, animate_from, key},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CachedShapeKey {
+    shape: ShapeName,
+    origin_x: u32,
+    origin_y: u32,
+    width: u32,
+    height: u32,
+    rotation: u32,
+    scale: u32,
+}
+
+impl CachedShapeKey {
+    fn new(shape: ShapeName, bounds: Bounds<Pixels>, rotation: f32, scale: f32) -> Self {
+        Self {
+            shape,
+            origin_x: f32::from(bounds.origin.x).to_bits(),
+            origin_y: f32::from(bounds.origin.y).to_bits(),
+            width: f32::from(bounds.size.width).to_bits(),
+            height: f32::from(bounds.size.height).to_bits(),
+            rotation: rotation.to_bits(),
+            scale: scale.to_bits(),
+        }
+    }
+}
+
+struct CachedPath {
+    key: CachedShapeKey,
+    path: Path,
+}
+
+/// Returns the single shape when no morph is in flight, so its built [`Path`] can be cached.
+fn settled_shape(weights: &[(ShapeName, f32)]) -> Option<ShapeName> {
+    let mut active = weights.iter().filter(|(_, weight)| *weight != 0.);
+    let &(shape, _) = active.next()?;
+    active.next().is_none().then_some(shape)
+}
+
+fn build_shape_path(
+    weights: &[(ShapeName, f32)],
+    bounds: Bounds<Pixels>,
+    rotation: f32,
+    scale: f32,
+) -> Option<Path> {
+    let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
+    path.add_polygon(&outline(weights, bounds, rotation, scale), true);
+    // Fails only without an area, when there is nothing to paint.
+    path.build().ok()
+}
 
 /// A shape of the M3 library that springs into another one whenever it is given another one.
 ///
@@ -65,6 +116,8 @@ impl MorphingShape {
 impl RenderOnce for MorphingShape {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shown = window.use_keyed_state(key(&self.id, "shown"), cx, |_, _| vec![self.shape]);
+        let cached =
+            window.use_keyed_state(key(&self.id, "path"), cx, |_, _| Option::<CachedPath>::None);
         // Without a notification: it is drawn right now.
         let shapes = shown.update(cx, |shown, _| {
             if self.is_still {
@@ -103,11 +156,34 @@ impl RenderOnce for MorphingShape {
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        let mut path = PathBuilder::fill();
-                        path.add_polygon(&outline(&weights, bounds, rotation, scale), true);
-                        // Fails only without an area, when there is nothing to paint.
-                        if let Ok(path) = path.build() {
+                    move |bounds, _, window, cx| {
+                        if !bounds.intersects(&window.content_mask().bounds) {
+                            return;
+                        }
+                        let path = match settled_shape(&weights) {
+                            Some(shape) => {
+                                let key = CachedShapeKey::new(shape, bounds, rotation, scale);
+                                if let Some(hit) = cached
+                                    .read(cx)
+                                    .as_ref()
+                                    .filter(|entry| entry.key == key)
+                                    .map(|entry| entry.path.clone())
+                                {
+                                    Some(hit)
+                                } else {
+                                    let built = build_shape_path(&weights, bounds, rotation, scale);
+                                    if let Some(path) = &built {
+                                        let path = path.clone();
+                                        cached.update(cx, |slot, _| {
+                                            *slot = Some(CachedPath { key, path });
+                                        });
+                                    }
+                                    built
+                                }
+                            }
+                            None => build_shape_path(&weights, bounds, rotation, scale),
+                        };
+                        if let Some(path) = path {
                             window.paint_path(path, color);
                         }
                     },

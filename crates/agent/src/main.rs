@@ -96,8 +96,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         // The colors of each theme and a zero, until the app is gone. Also for a sandboxed app.
-        Some("omarchy-theme") => {
-            let result = monitor_linux::follow_omarchy_theme(|colors| {
+        Some("desktop-theme") => {
+            let result = monitor_linux::follow_desktop_theme(|colors| {
                 let mut out = io::stdout().lock();
                 let written = out
                     .write_all(colors.as_bytes())
@@ -109,7 +109,7 @@ fn main() -> ExitCode {
                 }
             });
             if let Err(error) = result {
-                eprintln!("there is no Omarchy theme: {error}");
+                eprintln!("there is no desktop theme: {error}");
                 return ExitCode::FAILURE;
             }
             ExitCode::SUCCESS
@@ -131,7 +131,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: whatever-monitor-agent [--stdio [--socket PATH] [--sources-dir PATH] [--read-only-config] [--allow-remote-targets] | daemon [--socket PATH] [--history-dir PATH] [--sources-dir PATH] [--read-only-config] [--allow-remote-targets] | local [--history-dir PATH] [--sources-dir PATH] [--flatpak-instance ID] | wallpaper | omarchy-theme | --version]"
+                "usage: whatever-monitor-agent [--stdio [--socket PATH] [--sources-dir PATH] [--read-only-config] [--allow-remote-targets] | daemon [--socket PATH] [--history-dir PATH] [--sources-dir PATH] [--read-only-config] [--allow-remote-targets] | local [--history-dir PATH] [--sources-dir PATH] [--flatpak-instance ID] | wallpaper | desktop-theme | --version]"
             );
             ExitCode::from(2)
         }

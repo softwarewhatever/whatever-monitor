@@ -82,18 +82,35 @@ impl Grid {
         window: &mut Window,
         cx: &mut App,
     ) -> Bounds<Pixels> {
+        // Shape each 25% Y-axis label once for both gutter sizing and painting.
+        let shape_axis = |label: &Rc<dyn Fn(usize) -> SharedString>| -> Vec<ShapedLine> {
+            (0..=100)
+                .step_by(25)
+                .map(|value| self.shape(label(value), window))
+                .collect()
+        };
+        let (left_labels, right_labels) = if self.age_label.is_some() && has_values {
+            (
+                shape_axis(&self.value_label),
+                self.right_label.as_ref().map(shape_axis),
+            )
+        } else {
+            (Vec::new(), None)
+        };
+        let gutter = |labels: &[ShapedLine]| {
+            if labels.is_empty() {
+                return px(0.);
+            }
+            labels
+                .iter()
+                .map(ShapedLine::width)
+                .fold(px(0.), Pixels::max)
+                + Self::GAP
+        };
         let plot = if self.age_label.is_some() {
             // The same whatever the height, so that charts of one width line up.
-            let gutter = |label: &Rc<dyn Fn(usize) -> SharedString>| {
-                if !has_values {
-                    return px(0.);
-                }
-                let labels = (0..=100).step_by(25);
-                let widths = labels.map(|value| self.shape(label(value), window).width());
-                widths.fold(px(0.), Pixels::max) + Self::GAP
-            };
-            let left = gutter(&self.value_label);
-            let right = self.right_label.as_ref().map_or(px(0.), gutter);
+            let left = gutter(&left_labels);
+            let right = right_labels.as_deref().map_or(px(0.), gutter);
             Bounds::from_corners(
                 // The top label is centered on its line.
                 point(area.left() + left, area.top() + Self::LINE_HEIGHT / 2.),
@@ -115,14 +132,15 @@ impl Grid {
             let line = Bounds::new(start, size(plot.size.width, thickness));
             window.paint_quad(fill(line, line_color));
 
-            if self.age_label.is_some() {
-                let label = self.shape((self.value_label)(percent), window);
+            if let Some(label) = left_labels.get(percent / 25) {
                 let x = plot.left() - Self::GAP - label.width();
                 let top = y - Self::LINE_HEIGHT / 2.;
-                paint_label(&label, x, top, window, cx);
-                if let Some(right_label) = &self.right_label {
-                    let label = self.shape(right_label(percent), window);
-                    paint_label(&label, plot.right() + Self::GAP, top, window, cx);
+                paint_label(label, x, top, window, cx);
+                if let Some(label) = right_labels
+                    .as_ref()
+                    .and_then(|labels| labels.get(percent / 25))
+                {
+                    paint_label(label, plot.right() + Self::GAP, top, window, cx);
                 }
             }
         }

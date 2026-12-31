@@ -1,3 +1,5 @@
+use std::f32::consts::PI;
+
 use gpui::{
     App, Bounds, ElementId, Hsla, IntoElement, LineCap, LineJoin, PathBuilder, PathStyle, Pixels,
     Point, RenderOnce, SharedString, StrokeOptions, Window, canvas, div, point, prelude::*, px,
@@ -10,7 +12,8 @@ use gpui_m3::{
 
 use crate::{
     EmblemState, MorphingShape, TabularNumbers,
-    glide::{glide, is_smooth},
+    glide::{SETTLED, glide_sample, is_smooth, until_visible},
+    pace::redraw_after,
 };
 
 /// How full something is, as a ring in the shape that belongs to it, around its value.
@@ -52,8 +55,12 @@ impl ShapeGauge {
 impl RenderOnce for ShapeGauge {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_still = !is_smooth(cx);
-        let target = self.percent.map_or(0., |percent| percent / 100.);
-        let used = glide(key(&self.id, "fill"), target.clamp(0., 1.), window, cx).clamp(0., 1.);
+        let target = self
+            .percent
+            .map_or(0., |percent| percent / 100.)
+            .clamp(0., 1.);
+        let (used, moving) = glide_sample(key(&self.id, "fill"), target, window, cx);
+        let used = used.clamp(0., 1.);
         let state = EmblemState::of_load(self.percent);
         let scheme = *Theme::of(cx);
         let track = scheme.secondary_container;
@@ -82,7 +89,17 @@ impl RenderOnce for ShapeGauge {
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |bounds, (), window, _| {
+                    move |bounds, (), window, cx| {
+                        if !bounds.intersects(&window.content_mask().bounds) {
+                            return;
+                        }
+                        if moving {
+                            // Half a device pixel along the ring, which is about as long as a
+                            // circle.
+                            let length = f32::from(bounds.size.width) * PI * window.scale_factor();
+                            let visible = (0.5 / length.max(1.)).max(SETTLED);
+                            redraw_after(until_visible(used - target, visible), window, cx);
+                        }
                         let outline = outline(shape, bounds.inset(Self::STROKE / 2.));
                         let [used, left] = parts(used, Self::GAP);
                         paint(&section(&outline, left), track, window);
@@ -159,7 +176,9 @@ fn paint(line: &[Point<Pixels>], color: Hsla, window: &mut Window) {
     let mut path = PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
         line_width: ShapeGauge::STROKE.into(),
         line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
+        // Shapes are sampled with 120 points (~3° per join), so bevel joins look identical to
+        // round joins without generating hundreds of quadratic arc curves per ring.
+        line_join: LineJoin::Bevel,
         ..Default::default()
     }));
     path.add_polygon(line, false);

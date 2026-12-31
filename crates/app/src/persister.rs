@@ -208,8 +208,8 @@ mod tests {
             RemoteServer, Sensor, ServersConfig, SourcesConfig, SourcesTab, SystemConfig,
             SystemTab, TimeSpan,
         },
+        desktop_theme,
         layout::{Layout, Page},
-        omarchy,
         views::{
             RootView,
             testing::{click, fake_app},
@@ -227,7 +227,7 @@ mod tests {
         appearance.contrast = -30;
         appearance.typeface = Typeface::Roboto;
         appearance.reduced_motion = true;
-        appearance.omarchy = Some(omarchy::testing::palette("#1a1b26"));
+        appearance.desktop_theme = Some(desktop_theme::testing::palette("#1a1b26"));
         appearance.set_seed(rgb(0x0102fe).into());
         let mut layout = Layout::default();
         layout.show_alone(Page::Processes);
@@ -447,6 +447,16 @@ mod tests {
         assert_eq!(typeface("inter"), Ok(Typeface::GoogleSansFlex));
         assert_eq!(typeface("google-sans-flex"), Ok(Typeface::GoogleSansFlex));
         assert!(typeface("comic-sans").is_err());
+    }
+
+    #[test]
+    fn a_theme_saved_when_only_omarchy_had_one_is_kept() {
+        let mut expected = AppConfig::default();
+        expected.appearance.desktop_theme = Some(desktop_theme::testing::palette("#1a1b26"));
+        let saved = toml::to_string(&expected).unwrap();
+        let older = saved.replace("appearance.desktop_theme", "appearance.omarchy");
+        assert_ne!(older, saved);
+        assert_eq!(restored(&older), expected);
     }
 
     #[test]
