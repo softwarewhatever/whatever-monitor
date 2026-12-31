@@ -1,7 +1,7 @@
-//! Follows the theme of the Omarchy desktop, if the app runs on one.
+//! Follows the theme of the desktop, if it has one that is known, as Omarchy and COSMIC do.
 //!
 //! The current theme is always known here, so that it can be offered. The app only looks like it while
-//! `Appearance::omarchy` is set, which keeps the colors for the next start too.
+//! `Appearance::desktop_theme` is set, which keeps the colors for the next start too.
 
 use std::{ops::ControlFlow, thread};
 
@@ -11,36 +11,36 @@ use toml::Table;
 
 use crate::{config::AppConfig, platform};
 
-/// The colors that the desktop has now. Absent if it is not Omarchy.
+/// The colors that the desktop has now. Absent if it has no theme that is known.
 #[derive(Clone, Copy)]
-struct OmarchyTheme(Palette);
+struct DesktopTheme(Palette);
 
-impl Global for OmarchyTheme {}
+impl Global for DesktopTheme {}
 
 /// The theme to offer: that of the desktop, or the last known one if the app still uses it.
 pub fn theme(cx: &App) -> Option<Palette> {
-    let current = cx.try_global::<OmarchyTheme>().map(|theme| theme.0);
-    current.or(cx.global::<AppConfig>().appearance.omarchy)
+    let current = cx.try_global::<DesktopTheme>().map(|theme| theme.0);
+    current.or(cx.global::<AppConfig>().appearance.desktop_theme)
 }
 
 /// Follows the theme from now on. Needs the config.
 pub fn init(cx: &mut App) {
     let (sender, themes) = async_channel::unbounded();
     thread::Builder::new()
-        .name("omarchy-theme".to_owned())
+        .name("desktop-theme".to_owned())
         .spawn(move || {
-            let result = platform::follow_omarchy_theme(|colors| {
+            let result = platform::follow_desktop_theme(|colors| {
                 match parse(&colors) {
                     Some(palette) if sender.send_blocking(palette).is_err() => {
                         return ControlFlow::Break(());
                     }
                     Some(_) => {}
-                    None => log::warn!("the Omarchy theme has no colors that can be used"),
+                    None => log::warn!("the desktop theme has no colors that can be used"),
                 }
                 ControlFlow::Continue(())
             });
             if let Err(error) = result {
-                log::debug!("not following an Omarchy theme: {error}");
+                log::debug!("not following a desktop theme: {error}");
             }
         })
         .expect("failed to spawn the theme thread");
@@ -58,10 +58,10 @@ fn parse(colors: &str) -> Option<Palette> {
 }
 
 pub fn apply(palette: Palette, cx: &mut App) {
-    cx.set_global(OmarchyTheme(palette));
-    let used = cx.global::<AppConfig>().appearance.omarchy;
+    cx.set_global(DesktopTheme(palette));
+    let used = cx.global::<AppConfig>().appearance.desktop_theme;
     if used.is_some_and(|used| used != palette) {
-        AppConfig::update(cx, |config| config.appearance.omarchy = Some(palette));
+        AppConfig::update(cx, |config| config.appearance.desktop_theme = Some(palette));
     }
     // The appearance dialog may be open, and offers it.
     cx.refresh_windows();
@@ -97,14 +97,14 @@ mod tests {
     #[gpui::test]
     fn the_app_follows_only_if_asked(cx: &mut TestAppContext) {
         let _app = cx.update(fake_app);
-        let used = |cx: &App| cx.global::<AppConfig>().appearance.omarchy;
+        let used = |cx: &App| cx.global::<AppConfig>().appearance.desktop_theme;
         let (night, day) = (palette("#1a1b26"), palette("#ffffff"));
         cx.update(|cx| {
             assert_eq!(theme(cx), None);
             apply(night, cx);
             assert_eq!((theme(cx), used(cx)), (Some(night), None));
 
-            AppConfig::update(cx, |config| config.appearance.omarchy = Some(night));
+            AppConfig::update(cx, |config| config.appearance.desktop_theme = Some(night));
             apply(day, cx);
             assert_eq!((theme(cx), used(cx)), (Some(day), Some(day)));
         });
@@ -115,7 +115,7 @@ mod tests {
         let _app = cx.update(fake_app);
         let night = palette("#1a1b26");
         cx.update(|cx| {
-            AppConfig::update(cx, |config| config.appearance.omarchy = Some(night));
+            AppConfig::update(cx, |config| config.appearance.desktop_theme = Some(night));
             assert_eq!(theme(cx), Some(night));
         });
     }

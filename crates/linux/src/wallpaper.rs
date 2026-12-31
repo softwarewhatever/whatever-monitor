@@ -1,25 +1,27 @@
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
+
+use serde::{Deserialize, de::IgnoredAny};
+
+use crate::xdg;
 
 /// The picture behind the desktop, if there is one and the desktop says where it is.
 ///
 /// Runs programs and reads files, so do not call it on the UI thread.
 pub fn wallpaper() -> Option<PathBuf> {
-    let desktops = env::var("XDG_CURRENT_DESKTOP").ok()?;
-    // Derivatives list themselves first, like "ubuntu:GNOME".
-    let location =
-        desktops
-            .split(':')
-            .find_map(|desktop| match desktop.to_ascii_lowercase().as_str() {
-                "gnome" | "unity" | "budgie" | "pantheon" => gnome(),
-                "x-cinnamon" => setting("org.cinnamon.desktop.background", "picture-uri"),
-                "mate" => setting("org.mate.background", "picture-filename"),
-                "kde" => kde(),
-                _ => None,
-            })?;
+    let location = xdg::desktops()
+        .iter()
+        .find_map(|desktop| match desktop.as_str() {
+            "gnome" | "unity" | "budgie" | "pantheon" => gnome(),
+            "x-cinnamon" => setting("org.cinnamon.desktop.background", "picture-uri"),
+            "mate" => setting("org.mate.background", "picture-filename"),
+            "kde" => kde(),
+            "cosmic" => cosmic(),
+            _ => None,
+        })?;
     picture_at(parse_location(&location)?)
 }
 
@@ -58,11 +60,7 @@ fn parse_setting(text: &str) -> Option<&str> {
 }
 
 fn kde() -> Option<String> {
-    let config = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?;
-    let layout = config.join("plasma-org.kde.plasma.desktop-appletsrc");
+    let layout = xdg::config_folder()?.join("plasma-org.kde.plasma.desktop-appletsrc");
     parse_kde(&fs::read_to_string(layout).ok()?).map(str::to_owned)
 }
 
@@ -75,6 +73,28 @@ fn parse_kde(layout: &str) -> Option<&str> {
         }
         line.strip_prefix("Image=")
             .filter(|location| is_wallpaper && !location.is_empty())
+    })
+}
+
+/// What COSMIC shows on a screen.
+#[derive(Deserialize)]
+enum CosmicSource {
+    Path(String),
+    Color(IgnoredAny),
+}
+
+fn cosmic() -> Option<String> {
+    // The settings may name a folder to go through. This is the picture that is shown by now.
+    let shown = xdg::state_folder()?.join("cosmic/com.system76.CosmicBackground/v1/wallpapers");
+    parse_cosmic(&fs::read_to_string(shown).ok()?)
+}
+
+/// The first picture among what the screens show.
+fn parse_cosmic(shown: &str) -> Option<String> {
+    let screens: Vec<(String, CosmicSource)> = ron::from_str(shown).ok()?;
+    screens.into_iter().find_map(|(_, source)| match source {
+        CosmicSource::Path(path) => Some(path),
+        CosmicSource::Color(_) => None,
     })
 }
 
@@ -164,6 +184,19 @@ mod tests {
             Some("file:///usr/share/wallpapers/Next/")
         );
         assert_eq!(parse_kde("[Containments][1]\nplugin=x\n"), None);
+    }
+
+    #[test]
+    fn finds_the_picture_that_cosmic_shows() {
+        let shown = "[\n    (\"DP-1\", Color(Single((0.1, 0.2, 0.3)))),\n    \
+            (\"DP-2\", Color(Gradient((colors: [(0.1, 0.2, 0.3)], radius: 180.0)))),\n    \
+            (\"HDMI-A-1\", Path(\"/a b.png\")),\n]";
+        assert_eq!(parse_cosmic(shown).as_deref(), Some("/a b.png"));
+        assert_eq!(
+            parse_cosmic("[(\"DP-1\", Color(Single((0.1, 0.2, 0.3))))]"),
+            None
+        );
+        assert_eq!(parse_cosmic("[]"), None);
     }
 
     #[test]

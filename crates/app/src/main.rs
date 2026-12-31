@@ -1,10 +1,10 @@
 mod backend;
 mod board;
 mod config;
+mod desktop_theme;
 mod format;
 mod hub;
 mod layout;
-mod omarchy;
 mod persister;
 mod platform;
 mod remote_backend;
@@ -57,7 +57,7 @@ fn main() {
             if let Some(path) = config_path {
                 Persister::init(path, cx);
             }
-            omarchy::init(cx);
+            desktop_theme::init(cx);
             start_telemetry(cx);
             open_main_window(cx);
             cx.activate(true);

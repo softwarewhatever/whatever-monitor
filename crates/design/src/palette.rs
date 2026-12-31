@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{appearance::hex_color, series_colors};
 
-/// The colors of a theme that was made for a whole desktop, such as one of Omarchy. The app takes
-/// them as they are, and derives only what is missing. Saved with the config, so that the app starts
+/// The colors of a theme that was made for a whole desktop, such as one of Omarchy or COSMIC. The app
+/// takes them as they are, and derives only what is missing. Saved with the config, so that the app starts
 /// in them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Palette {
@@ -208,8 +208,8 @@ mod tests {
         }
     }
 
-    /// Themes that come with Omarchy: the usual ones, and those with the least contrast.
-    fn themes() -> [Palette; 12] {
+    /// Themes that come with Omarchy and COSMIC: the usual ones, and those with the least contrast.
+    fn themes() -> [Palette; 20] {
         [
             palette(0x1a1b26, 0xa9b1d6, 0x7aa2f7), // Tokyo Night
             palette(0x1c1c1e, 0xf5f5f7, 0xff9f0a), // Starship
@@ -219,10 +219,18 @@ mod tests {
             palette(0x1f1f28, 0xdcd7ba, 0xdcd7ba), // Kanagawa
             palette(0x000000, 0xffffff, 0x8d8d8d), // Vantablack
             palette(0x05182e, 0xf6dcac, 0xfaa968), // Retro 82
+            palette(0x1b1b1b, 0xe7e7e7, 0x63d0df), // COSMIC Dark
+            palette(0x121a00, 0xdee1e4, 0xd4ba58), // Mirror Grove Dark
+            palette(0x4a3e47, 0xdadada, 0xf2bee4), // Still Peaks Dark
+            palette(0x333333, 0xffffff, 0xff9f98), // Universe Red Dark
             palette(0xfaf4ed, 0x575279, 0x56949f), // Rose Pine
             palette(0xeff1f5, 0x4c4f69, 0x1e66f5), // Catppuccin Latte
             palette(0xfffcf0, 0x100f0f, 0x205ea6), // Flexoki Light
             palette(0xffffff, 0x000000, 0x6e6e6e), // White
+            palette(0xd7d7d7, 0x121212, 0x2e496d), // COSMIC Light
+            palette(0xcbc5b5, 0x0c0400, 0x014e6c), // Dunes Light
+            palette(0xe7ced5, 0x180c09, 0x523c69), // Still Peaks Light
+            palette(0xd7d7d7, 0x090909, 0xbc5d3d), // Universe Orange Light
         ]
     }
 
@@ -291,7 +299,7 @@ mod tests {
     #[test]
     fn the_background_tells_dark_from_light() {
         let dark = themes().map(|palette| palette.is_dark());
-        assert_eq!(dark, std::array::from_fn(|index| index < 8));
+        assert_eq!(dark, std::array::from_fn(|index| index < 12));
     }
 
     #[test]
