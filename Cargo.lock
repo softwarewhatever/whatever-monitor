@@ -3603,7 +3603,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "async-channel",
  "jiff 1.1.1",
@@ -3613,7 +3613,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-design"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "gpui",
  "gpui-m3",
@@ -3627,7 +3627,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-history"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "log",
  "monitor-core",
@@ -3636,7 +3636,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-linux"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "jiff 1.1.1",
  "libc",
@@ -3650,14 +3650,14 @@ dependencies = [
 
 [[package]]
 name = "monitor-protocol"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "monitor-core",
 ]
 
 [[package]]
 name = "monitor-remote"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "async-channel",
  "log",
@@ -3668,7 +3668,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-sources"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "libc",
  "log",
@@ -3680,7 +3680,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-windows"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "jiff 1.1.1",
  "monitor-core",
@@ -6695,7 +6695,7 @@ dependencies = [
 
 [[package]]
 name = "whatever-monitor"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "async-channel",
  "directories",
@@ -6720,7 +6720,7 @@ dependencies = [
 
 [[package]]
 name = "whatever-monitor-agent"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "async-channel",
  "env_logger",
