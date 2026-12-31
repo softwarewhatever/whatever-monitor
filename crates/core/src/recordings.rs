@@ -211,6 +211,16 @@ impl Recordable for CpuSnapshot {
         snapshot.set_power(&power);
         Some(snapshot)
     }
+
+    fn chart_slots(records: &[(Timestamp, Self)]) -> u64 {
+        rebuild_history(records, |record| record.usage.as_ref().map(|_| ())).end()
+    }
+
+    fn add_dropped_slots(&mut self, dropped: u64) {
+        self.history_end += dropped;
+        self.temperatures.end += dropped;
+        self.power.end += dropped;
+    }
 }
 
 impl Recordable for MemorySnapshot {
@@ -412,6 +422,15 @@ impl Recordable for MemorySnapshot {
         snapshot.history_end = history.end();
         snapshot.set_power(&power);
         Some(snapshot)
+    }
+
+    fn chart_slots(records: &[(Timestamp, Self)]) -> u64 {
+        rebuild_history(records, Self::measured).end()
+    }
+
+    fn add_dropped_slots(&mut self, dropped: u64) {
+        self.history_end += dropped;
+        self.power.end += dropped;
     }
 }
 
@@ -681,6 +700,14 @@ impl Recordable for GpuSnapshot {
         snapshot.set_power(&power);
         Some(snapshot)
     }
+
+    fn add_dropped_slots(&mut self, dropped: u64) {
+        self.history_end += dropped;
+        for gpu in &mut self.gpus {
+            gpu.temperatures.end += dropped;
+            gpu.power.end += dropped;
+        }
+    }
 }
 
 impl Recordable for DiskSnapshot {
@@ -784,6 +811,10 @@ impl Recordable for DiskSnapshot {
         let (_, mut snapshot) = records.into_iter().next_back()?;
         snapshot.set_history(&history);
         Some(snapshot)
+    }
+
+    fn add_dropped_slots(&mut self, dropped: u64) {
+        self.history_end += dropped;
     }
 }
 
@@ -892,6 +923,12 @@ impl Recordable for SsdSnapshot {
         snapshot.set_temperatures(&temperatures);
         Some(snapshot)
     }
+
+    fn add_dropped_slots(&mut self, dropped: u64) {
+        for ssd in &mut self.ssds {
+            ssd.temperatures.end += dropped;
+        }
+    }
 }
 
 fn encode_pressure(out: &mut Encoder, pressure: Pressure) {
@@ -981,7 +1018,7 @@ fn long_samples(charts: &LongCharts, line: &str) -> SensorSamples {
 }
 
 /// The chart as it was at the last record, with a gap wherever nothing was recorded for a while.
-fn rebuild_history<R: Recordable, T>(
+pub(crate) fn rebuild_history<R: Recordable, T>(
     records: &[(Timestamp, R)],
     sample: impl Fn(&R) -> Option<T>,
 ) -> History<T> {
@@ -1449,6 +1486,10 @@ impl Recordable for NetworkSnapshot {
         let (_, mut snapshot) = records.into_iter().next_back()?;
         snapshot.set_history(&history);
         Some(snapshot)
+    }
+
+    fn add_dropped_slots(&mut self, dropped: u64) {
+        self.history_end += dropped;
     }
 }
 
@@ -1957,6 +1998,18 @@ impl Recordable for ExternalSourcesSnapshot {
         }
 
         Some(latest)
+    }
+
+    fn chart_slots(records: &[(Timestamp, Self)]) -> u64 {
+        records.len() as u64
+    }
+
+    fn add_dropped_slots(&mut self, dropped: u64) {
+        for source in &mut self.sources {
+            for metric in &mut source.metrics {
+                metric.history_end += dropped;
+            }
+        }
     }
 }
 

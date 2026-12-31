@@ -43,31 +43,36 @@
   <url type="vcs-browser">https://github.com/softwarewhatever/whatever-monitor</url>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.4/docs/screenshots/cpu.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.5/docs/screenshots/cpu.png</image>
       <caption>The processor, with its temperature and every core</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.4/docs/screenshots/past.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.5/docs/screenshots/past.png</image>
       <caption>Back at a moment when the processor was busy</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.4/docs/screenshots/split.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.5/docs/screenshots/split.png</image>
       <caption>Two pages next to each other</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.4/docs/screenshots/board.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.5/docs/screenshots/board.png</image>
       <caption>A board with the charts that you choose</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.4/docs/screenshots/system.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.5/docs/screenshots/system.png</image>
       <caption>The whole computer at a glance</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.4/docs/screenshots/omarchy.png</image>
+      <image>https://raw.githubusercontent.com/softwarewhatever/whatever-monitor/v0.1.5/docs/screenshots/omarchy.png</image>
       <caption>The same board in four themes of Omarchy</caption>
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.1.5" date="2026-12-31">
+      <description>
+        <p>Charts stay smooth after their first minute, also in the Flatpak and for servers.</p>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-31">
       <description>
         <p>The app can wear the theme of a COSMIC desktop too, and its charts need far less of the graphics card.</p>
